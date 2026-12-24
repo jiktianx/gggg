@@ -1,13 +1,13 @@
 # 天赐 · 1模式。保存为 .github/workflows/tianci.yml
 # 默认定时监测。仅手动运行可删除下面的 schedule 和 cron 两行。
-name: 天赐 · 1模式自动监测
+name: 天赐 · 1模式自动监测 V2
 on:
   schedule:
     - cron: '1-59/5 * * * *'
   workflow_dispatch:
     inputs:
       test_message:
-        description: '仅测试 Telegram 私聊（需已配置两个 Secrets）'
+        description: '仅测试私聊，跳过行情。需要收到报告请保持不勾选'
         type: boolean
         default: false
 
@@ -26,8 +26,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: .tianci/state.json
-          key: tianci-alert-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: tianci-alert-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            tianci-alert-v2-
             tianci-alert-v1-
       - name: 读取公开行情并生成完整分析
         id: monitor
@@ -39,6 +40,9 @@ jobs:
           SYMBOLS: ${{ vars.SYMBOLS || 'ETH,BTC' }}
           MIN_SCORE: ${{ vars.MIN_SCORE || '75' }}
           EXCHANGE: ${{ vars.EXCHANGE || 'AUTO' }}
+          REPORT_MINUTES: ${{ vars.REPORT_MINUTES || '30' }}
+          NEAR_ALERTS: ${{ vars.NEAR_ALERTS || 'true' }}
+          BOT_COMMANDS: ${{ vars.BOT_COMMANDS || 'true' }}
           PYTHONUTF8: '1'
         run: |
           """天赐 · 1模式永续合约观察器。只读公开行情，无交易接口。Python 3.10+。"""
@@ -479,7 +483,118 @@ jobs:
               if not win: return "观望｜本轮没有通过全部条件的方案。",None
               return alert(win,cut,venue),dict(t=cut,venue=venue,r=win)
 
-          def scan():
+          # V2：摘要与策略分开判断。摘要从不触发或放宽开单规则。
+          def brief(a,threshold):
+              best=max(a["rows"],key=rank)
+              st=a["st"]
+              pts=sorted(set(v for pool in a["levels"].values() for v,k in pool))
+              px=a["price"]
+              lo=max((v for v in pts if v<px),default=None)
+              hi=min((v for v in pts if v>px),default=None)
+              trends=" · ".join(k+st[k]["desc"] for k in TF)
+              reason="通过结构过滤，以全局决定为准" if best["ok"] else "、".join(best["why"][:3])
+              scores=" / ".join(r["name"]+(" "+str(r["score"]) if "v" in r else " —") for r in a["rows"])
+              return (f'{a["s"]} ｜ 5M收盘 {p(px)} ｜ 最高 {best["score"]}/100 · 门槛 {threshold}\n'
+                      f'{trends}\n支撑参考 {p(lo)} · 压力参考 {p(hi)}\n'
+                      f'{scores}\n{best["name"]}：{reason}')
+
+          def nearby(reports):
+              opts=[]
+              for a in reports:
+                  d=a["st"]["4H"]["trend"]
+                  if not d or a["st"]["4H"]["align"]!=d: continue
+                  for r in a["rows"]:
+                      if r["d"]==d and "v" in r and r["stage"]==0 and 0<(a["price"]-r["v"])*d<=RULES[a["s"]][0]*.25:
+                          opts.append(r)
+              return min(opts,key=lambda r:r["dist"],default=None)
+
+          def read_state():
+              state=json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+              if "t" in state: state={"plan":state}
+              return state
+
+          def compose(reports,cut,src,msg,threshold,chosen=None):
+              parts=[f'天赐 · V2 行情简报｜{stamp(cut)} 北京时间｜{src}',msg]
+              parts.extend(brief(a,threshold) for a in reports if not chosen or a["s"]==chosen)
+              if src=="OKX": parts.append("OKX 未计 OI 增量及 CVD，两项记零分。")
+              parts.append("观察参考，评分不代表胜率。")
+              return "\n\n".join(parts)
+
+          def notify(state,reports,cut,src,msg,new,threshold,manual):
+              period=int(os.getenv("REPORT_MINUTES") or "30")
+              if period not in (0,15,30,60,120,240): raise ValueError("REPORT_MINUTES 可设 0、15、30、60、120 或 240")
+              slot=cut//(period*M) if period else None
+              key=f"{period}-{slot}"
+              due=manual or (period and state.get("slot")!=key)
+              plan=state.get("plan",{})
+              locked=bool(plan and 0<=cut-plan["t"]<30*M)
+              near=nearby(reports) if not (new or locked or select(reports)) and now()-cut<=150000 else None
+              warning=""
+              if near and os.getenv("NEAR_ALERTS","true").lower()=="true":
+                  k=f'{src}-{near["s"]}-{near["v"]}'
+                  if k!=state.get("near") or cut-state.get("near_time",0)>=60*M:
+                      warning=f'接近{near["s"]} {p(near["v"])}，等待清扫和复测，未确认入场。'
+              if not (new or due or warning): return "Telegram 已配置，本轮无新提醒"
+              body=compose(reports,cut,src,msg,threshold) if due else (msg if new else f"天赐 · 位置预警｜{src} {stamp(cut)} 北京时间")
+              if warning: body+="\n\n"+warning
+              telegram(body)
+              if new: state["plan"]=new
+              if due and period: state["slot"]=key
+              if warning: state.update(near=k,near_time=cut)
+              save_state(state)
+              return "已发送行情简报" if due else ("已发送策略或撤销通知" if new else "已发送位置预警")
+
+          def get_commands(offset,timeout):
+              token=os.environ["TG_BOT_TOKEN"]
+              if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+",token): raise ValueError("Token 格式错误")
+              body=urllib.parse.urlencode(dict(offset=offset,timeout=timeout,limit=100,allowed_updates='["message"]')).encode()
+              try:
+                  with urllib.request.urlopen("https://api.telegram.org/bot"+token+"/getUpdates",body,timeout=timeout+7) as r:
+                      data=json.load(r)
+                  if not data.get("ok"): raise ValueError()
+                  return data["result"]
+              except Exception:
+                  raise RuntimeError("命令读取失败，请检查网络、机器人是否专用以及是否有其他轮询或 webhook") from None
+
+          def reply(cmd,snap):
+              if cmd in ("/start","/help"):
+                  return "天赐 V2｜/eth 或 /btc 查看单币，/report 查看双币，/signal 查看全局判断，/status 查看系统。仅供观察。"
+              if not snap: return "本轮扫描尚未成功，暂不返回旧行情。请查看最近运行记录。"
+              reports,cut,src,msg,threshold=snap
+              if cmd=="/status":
+                  return f"天赐 V2｜最近成功扫描 {stamp(cut)} 北京时间，{src}，门槛 {threshold}，仅本人私聊。"
+              if now()-cut>=5*M: return "刚刚跨过 5M 收盘，上一轮已过期，请等下一次扫描。"
+              if now()-cut>150000 and "止损 " in msg: msg="提醒已过时，不补发之前的入场计划。"
+              if cmd=="/signal": return f"{src} {stamp(cut)} 北京时间\n"+msg
+              s=cmd[1:].upper() if cmd in ("/eth","/btc") else None
+              if s and not any(a["s"]==s for a in reports): return s+" 未启用监测。"
+              if s: msg="单币结构复查，完整决策请用 /signal。"
+              return compose(reports,cut,src,msg,threshold,s)
+
+          def handle_commands(snap,timeout=0,already_sent=False):
+              if not os.getenv("TG_BOT_TOKEN") or not os.getenv("TG_CHAT_ID"): return
+              if os.getenv("BOT_COMMANDS","true").lower()!="true": return
+              state=read_state()
+              offset=int(state.get("offset",0))
+              rows=get_commands(offset,timeout)
+              if not rows: return
+              owner=os.environ["TG_CHAT_ID"].strip()
+              commands=[]
+              for u in rows:
+                  msg=u.get("message",{})
+                  chat=msg.get("chat",{})
+                  if chat.get("type")!="private" or str(chat.get("id"))!=owner or str(msg.get("from",{}).get("id"))!=owner: continue
+                  if not 0<=now()//1000-int(msg.get("date",0))<3600: continue
+                  cmd=(msg.get("text","").strip().lower().split() or [""])[0].split("@")[0]
+                  if cmd in ("/eth","/btc","/status","/signal","/report","/start","/help") and cmd not in commands:
+                      commands.append(cmd)
+              for cmd in commands[-3:]:
+                  if already_sent and cmd in ("/report","/signal"): continue
+                  telegram(reply(cmd,snap))
+              state["offset"]=max(int(u["update_id"]) for u in rows)+1
+              save_state(state)
+
+          def scan(manual=False):
               syms=list(dict.fromkeys(s.strip().upper() for s in (os.getenv("SYMBOLS") or "ETH,BTC").split(",")))
               if not set(syms)<=set(RULES): raise ValueError("SYMBOLS 仅支持 ETH、BTC，以半角逗号分隔")
               threshold=int(os.getenv("MIN_SCORE") or "75")
@@ -487,7 +602,8 @@ jobs:
               venue=(os.getenv("EXCHANGE") or "AUTO").strip().upper()
               if venue not in ("AUTO","BINANCE","OKX"): raise ValueError("EXCHANGE 应为 AUTO、BINANCE 或 OKX")
               tg=bool(os.getenv("TG_BOT_TOKEN") and os.getenv("TG_CHAT_ID"))
-              old=json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+              state=read_state()
+              old=state.get("plan",{})
               notes=[]
               for src in (["BINANCE","OKX"] if venue=="AUTO" else [venue]):
                   cut=now()//(5*M)*5*M
@@ -509,12 +625,16 @@ jobs:
               msg,new=decision(reports,data,cut,src,old)
               if new and not new.get("closed") and now()-cut>150_000:
                   msg,new="观望｜距5M收盘已超过150秒，本轮不发旧信号。",None
-              status="仅报告，Telegram 配置尚未齐全" if not tg else "Telegram 已配置，本轮不推送"
-              if new and tg:
-                  telegram(msg)
-                  save_state(new)
-                  status="已发至 Telegram 私聊"
-              header=(f'# 天赐 · 1模式 ｜ {stamp(cut)} 北京时间\n\n{src} USDT 永续 · {", ".join(syms)}'
+              status="仅报告，Telegram 配置尚未齐全"
+              failure=False
+              if tg:
+                  try: status=notify(state,reports,cut,src,msg,new,threshold,manual)
+                  except Exception:
+                      status="Telegram 发送或保存状态失败，请检查密钥、网络及配置"
+                      failure=True
+              if now()-cut>150000:
+                  notes.append("本轮开始或完成较晚，摘要照常，过期新信号不会补发。")
+              header=(f'# 天赐 · 1模式 V2 ｜ {stamp(cut)} 北京时间\n\n{src} USDT 永续 · {", ".join(syms)}'
                       f' · 最低 {threshold} 分 · {status}\n\n'+"\n\n".join(notes))
               report=(header+"\n\n**全局判断**　"+msg.replace("\n","  \n")+"\n\n"+
                       "\n\n---\n\n".join(map(report_one,reports))+"\n\n## 八、最终主策略\n\n"+
@@ -525,6 +645,9 @@ jobs:
               if not os.getenv("GITHUB_ACTIONS"):
                   Path("snapshot.json").write_text(json.dumps(dict(cut=cut,venue=src,data=data)),encoding="utf-8")
 
+              if failure: raise RuntimeError(status)
+              return (reports,cut,src,msg,threshold),status=="已发送行情简报"
+
           def main():
               cli=argparse.ArgumentParser(description="天赐 · 1模式永续合约监测")
               cli.add_argument("--loop",action="store_true",help="每5分钟一次")
@@ -534,20 +657,42 @@ jobs:
                   telegram("天赐 · 1模式｜私聊测试成功。本条无交易信号。")
                   print("私聊测试成功")
                   return
+              if args.loop and not os.getenv("TG_BOT_TOKEN") and not os.getenv("TG_CHAT_ID") and os.isatty(0):
+                  import getpass
+                  token=getpass.getpass("本机私聊机器人 Token（隐藏输入，直接回车仅本机报告） > ").strip()
+                  if token:
+                      os.environ["TG_BOT_TOKEN"]=token
+                      os.environ["TG_CHAT_ID"]=input("本人私聊数字 ID > ").strip()
               while True:
-                  try: scan()
+                  snap,sent=None,False
+                  try:
+                      snap,sent=scan(manual=(os.getenv("GITHUB_EVENT_NAME")=="workflow_dispatch" or
+                                             (not args.loop and not os.getenv("GITHUB_ACTIONS"))))
                   except Exception as e:
-                      note=f'扫描失败，本次结果不可用。{type(e).__name__} · {str(e)[:220]}'
+                      note=f'扫描或推送失败。{type(e).__name__} · {str(e)[:200]}'
                       print(note,flush=True)
                       out_file("GITHUB_STEP_SUMMARY",note)
-                      Path("report.md").write_text(note,encoding="utf-8")
                       if not args.loop: raise SystemExit(1)
-                  if not args.loop: break
-                  time.sleep(max(1,((now()//(5*M)+1)*5*M+12000-now())/1000))
+                  next_cut=(now()//(5*M)+1)*5*M+12000
+                  while True:
+                      delay=(next_cut-now())/1000
+                      if args.loop and delay<=0: break
+                      try:
+                          if args.loop and (not os.getenv("TG_BOT_TOKEN") or not os.getenv("TG_CHAT_ID") or
+                                            os.getenv("BOT_COMMANDS","true").lower()!="true" or delay<9):
+                              time.sleep(max(0,delay))
+                              break
+                          handle_commands(snap,min(20,max(0,int(delay)-8)) if args.loop else 0,sent and not args.loop)
+                      except Exception:
+                          warning="Telegram 命令轮询异常，未影响报告。请检查专用机器人是否已绑定 webhook 或有多个实例。"
+                          print(warning,flush=True)
+                          out_file("GITHUB_STEP_SUMMARY",warning)
+                          if args.loop: time.sleep(max(0,min(15,(next_cut-now())/1000)))
+                      if not args.loop: return
           if __name__=="__main__": main()
       - name: 保存通知记录
         if: steps.monitor.outputs.updated == 'true'
         uses: actions/cache/save@v5
         with:
           path: .tianci/state.json
-          key: tianci-alert-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: tianci-alert-v2-${{ github.run_id }}-${{ github.run_attempt }}
