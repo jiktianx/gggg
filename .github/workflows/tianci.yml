@@ -486,8 +486,7 @@ jobs:
               if not 1<=threshold<=100: raise ValueError("MIN_SCORE 应为 1 到 100")
               venue=(os.getenv("EXCHANGE") or "AUTO").strip().upper()
               if venue not in ("AUTO","BINANCE","OKX"): raise ValueError("EXCHANGE 应为 AUTO、BINANCE 或 OKX")
-              tg=bool(os.getenv("TG_BOT_TOKEN"))
-              if tg!=bool(os.getenv("TG_CHAT_ID")): raise ValueError("Telegram 两个密钥需同时设置")
+              tg=bool(os.getenv("TG_BOT_TOKEN") and os.getenv("TG_CHAT_ID"))
               old=json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
               notes=[]
               for src in (["BINANCE","OKX"] if venue=="AUTO" else [venue]):
@@ -510,7 +509,7 @@ jobs:
               msg,new=decision(reports,data,cut,src,old)
               if new and not new.get("closed") and now()-cut>150_000:
                   msg,new="观望｜距5M收盘已超过150秒，本轮不发旧信号。",None
-              status="仅报告，未配置 Telegram" if not tg else "Telegram 已配置，本轮不推送"
+              status="仅报告，Telegram 配置尚未齐全" if not tg else "Telegram 已配置，本轮不推送"
               if new and tg:
                   telegram(msg)
                   save_state(new)
