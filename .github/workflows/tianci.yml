@@ -1,0 +1,554 @@
+# 天赐 · 1模式。保存为 .github/workflows/tianci.yml
+# 默认定时监测。仅手动运行可删除下面的 schedule 和 cron 两行。
+name: 天赐 · 1模式自动监测
+on:
+  schedule:
+    - cron: '1-59/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_message:
+        description: '仅测试 Telegram 私聊（需已配置两个 Secrets）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: tianci-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 恢复最近一次通知记录
+        uses: actions/cache/restore@v5
+        with:
+          path: .tianci/state.json
+          key: tianci-alert-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            tianci-alert-v1-
+      - name: 读取公开行情并生成完整分析
+        id: monitor
+        shell: python
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TEST_MESSAGE: ${{ inputs.test_message || 'false' }}
+          SYMBOLS: ${{ vars.SYMBOLS || 'ETH,BTC' }}
+          MIN_SCORE: ${{ vars.MIN_SCORE || '75' }}
+          EXCHANGE: ${{ vars.EXCHANGE || 'AUTO' }}
+          PYTHONUTF8: '1'
+        run: |
+          """天赐 · 1模式永续合约观察器。只读公开行情，无交易接口。Python 3.10+。"""
+          from __future__ import annotations
+          import argparse, concurrent.futures as futures, json, math, os, re, statistics, time
+          import urllib.error, urllib.parse, urllib.request
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
+          from typing import NamedTuple
+
+          M = 60_000
+          TF = {"4H":240*M, "1H":60*M, "15M":15*M, "5M":5*M}
+          # 止损、TP1、TP2、最小显示步长，单位均为 USDT
+          RULES = {"ETH":(12,20,25,0.01), "BTC":(350,600,750,0.1)}
+          NAMES = ["回踩确认多","深度回调多","反弹受阻空","高位诱多空"]
+          PARTS = {"大周期趋势":25,"多周期共振":20,"裸K结构":15,"量价资金面":15,
+                   "动能":10,"斐波那契":10,"流动性":5}
+          TZ = timezone(timedelta(hours=8))
+          STATE = Path(".tianci/state.json")
+          def stamp(t):
+              return datetime.fromtimestamp(t/1000,TZ).strftime("%m-%d %H:%M")
+          def now():
+              return time.time_ns()//1_000_000
+          def p(x):
+              return "—" if x is None else f"{x:.2f}".rstrip("0").rstrip(".")
+          def side(d):
+              return {1:"多",-1:"空",0:"震荡"}[d]
+          def optional(text, x):
+              return "缺失" if x is None else text.format(x)
+
+          class Bar(NamedTuple):
+              t:int  # 闭合时刻，左闭右开
+              o:float
+              h:float
+              l:float
+              c:float
+              v:float
+              delta:float|None=None
+
+          def fetch(url, **params):
+              for attempt in range(2):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(url+"?"+urllib.parse.urlencode(params),headers={"User-Agent":"TianciMonitor/1.0"}),timeout=10) as r:
+                          data=json.load(r)
+                      if "okx.com" in url:
+                          if data["code"]!="0": raise ValueError("OKX "+str(data["code"]))
+                          return data["data"]
+                      return data
+                  except urllib.error.HTTPError as e:
+                      if e.code<500 or attempt: raise ValueError("行情 HTTP "+str(e.code)) from None
+                  except (OSError,ValueError):
+                      if attempt: raise
+                  time.sleep(1)
+
+          def parse(rows,tf,cut,okx=False):
+              step=TF[tf]
+              out=[]
+              for r in rows:
+                  t=int(r[0])+step
+                  if t>cut or (okx and str(r[8])!="1"): continue
+                  if not okx and int(r[6])+1!=t: raise ValueError("收盘时间不符")
+                  v=float(r[6 if okx else 5])
+                  delta=None if okx else 2*float(r[9])-v
+                  b=Bar(t,*map(float,r[1:5]),v,delta)
+                  if (not all(map(math.isfinite,b[:6])) or not 0<b.l<=min(b.o,b.c)
+                      or max(b.o,b.c)>b.h or v<0 or t%step or
+                      (delta is not None and not abs(delta)<=v+1e-6)):
+                      raise ValueError(tf+" 非法K线")
+                  out.append(b)
+              out.sort()
+              if (len(out)<120 or out[-1].t!=cut//step*step or
+                  any(y.t-x.t!=step for x,y in zip(out,out[1:]))):
+                  raise ValueError(tf+" K线不足、过期、重复或断档")
+              return out[-200:]
+
+          BN="https://fapi.binance.com"
+          OK="https://www.okx.com/api/v5"
+          def pull(venue,sym,tf,cut):
+              if venue=="OKX":
+                  rows=fetch(OK+"/market/candles",instId=sym+"-USDT-SWAP",bar=tf.replace("M","m"),limit=205)
+                  return parse(rows,tf,cut,True)
+              rows=fetch(BN+"/fapi/v1/klines",symbol=sym+"USDT",interval=tf.lower(),limit=205)
+              return parse(rows,tf,cut)
+
+          def getfund(venue,sym,cut):
+              if venue=="OKX":
+                  r=fetch(OK+"/public/funding-rate",instId=sym+"-USDT-SWAP")[0]
+                  t,rate=int(r["ts"]),float(r["fundingRate"])
+              else:
+                  r=fetch(BN+"/fapi/v1/premiumIndex",symbol=sym+"USDT")
+                  t,rate=int(r["time"]),float(r["lastFundingRate"])
+              if math.isfinite(rate) and abs(now()-t)<3*M: return rate
+              return None
+
+          def getoi(venue,sym,cut):
+              if venue=="OKX": return None
+              rows=fetch(BN+"/futures/data/openInterestHist",symbol=sym+"USDT",period="5m",limit=12)
+              data={int(r["timestamp"]):float(r["sumOpenInterest"]) for r in rows if int(r["timestamp"])<=cut}
+              end=max(data)
+              if cut-end<=5*M and data[end]>0 and data[end-30*M]>0:
+                  rate=data[end]/data[end-30*M]-1
+                  if math.isfinite(rate): return rate
+              return None
+
+          def batch(venue,syms,cut):
+              with futures.ThreadPoolExecutor(max_workers=6) as pool:
+                  tasks={(s,k):pool.submit(pull,venue,s,k,cut) for s in syms for k in TF}
+                  opts={(s,k):pool.submit(fn,venue,s,cut) for s in syms for k,fn in
+                        (("fund",getfund),("oi",getoi))}
+                  data={s:{"bars":{k:tasks[s,k].result() for k in TF}} for s in syms}
+                  for (s,k),job in opts.items():
+                      try: data[s][k]=job.result()
+                      except Exception: data[s][k]=None
+              return data
+
+          def live_guard(venue,s,cut):
+              # 未收盘K只用于否决已走远、已失效的信号，不参与找点和评分
+              if venue=="OKX":
+                  r=fetch(OK+"/market/candles",instId=s+"-USDT-SWAP",bar="5m",limit=2)[0]
+              else:
+                  r=fetch(BN+"/fapi/v1/klines",symbol=s+"USDT",interval="5m",limit=2)[-1]
+              h,l,c=map(float,r[2:5])
+              if int(r[0])!=cut or not 0<l<=c<=h or not math.isfinite(h):
+                  raise ValueError("未获取到同一时段的即时行情")
+              return h,l,c
+
+          def ema(values,n):
+              a=2/(n+1)
+              out=[values[0]]
+              for v in values[1:]: out.append(out[-1]+a*(v-out[-1]))
+              return out
+
+          def pivots(bs,d):
+              # d=1 取低点，d=-1 取高点。左右各两根已经闭合。
+              out=[]
+              for i in range(2,len(bs)-2):
+                  a=[b.l if d==1 else -b.h for b in bs[i-2:i+3]]
+                  if a[2]<min(a[:2]) and a[2]<=min(a[3:]):
+                      out.append((bs[i].t,a[2]*d))
+              return out
+
+          def structure(bs):
+              c=[b.c for b in bs]
+              fast,slow=ema(c,20)[-1],ema(c,50)[-1]
+              dif=[x-y for x,y in zip(ema(c,12),ema(c,26))]
+              hist=[x-y for x,y in zip(dif,ema(dif,9))]
+              hi,lo=pivots(bs,-1),pivots(bs,1)
+              trend=0
+              if min(len(hi),len(lo))>=2:
+                  if hi[-1][1]>hi[-2][1] and lo[-1][1]>lo[-2][1]: trend=1
+                  if hi[-1][1]<hi[-2][1] and lo[-1][1]<lo[-2][1]: trend=-1
+              atr=statistics.mean(max(y.h-y.l,abs(y.h-x.c),abs(y.l-x.c)) for x,y in zip(bs[-15:-1],bs[-14:]))
+              vol=bs[-1].v/(statistics.mean(b.v for b in bs[-21:-1]) or math.inf)
+              swing="高低点抬高" if trend==1 else "高低点降低" if trend==-1 else "高低点未同向"
+              align=1 if c[-1]>fast>slow else -1 if c[-1]<fast<slow else 0
+              desc=("上涨" if trend==1 else "下跌" if trend==-1 else "震荡")
+              if c[-1]-c[-5]>atr and trend<=0: desc+="中反弹"
+              elif c[-5]-c[-1]>atr and trend>=0: desc+="中回调"
+              return dict(trend=trend,align=align,desc=desc,swing=swing,fast=fast,slow=slow,
+                          macd=hist[-1],slope=hist[-1]-hist[-2],atr=atr,vol=vol,hi=hi,lo=lo)
+
+          def fib(bs):
+              turns=sorted([(t,v,d) for d in [1,-1] for t,v in pivots(bs,d)])
+              for t,v,d in reversed(turns):
+                  earlier=[u for u in turns if u[0]<t and u[2]==-d and (u[1]-v)*d>0]
+                  if earlier:
+                      start=earlier[-1][1]
+                      return start,v,[(r,v+(start-v)*r) for r in [.382,.50,.618,.786,1.0]]
+              return None,None,[]
+
+          def zones(bars):
+              # 扫单窗口开始前冻结结构。新形成的K线不得反过来定义被清扫的位置。
+              ref=bars["15M"][-1].t-30*M
+              past={k:[b for b in bs if b.t<=ref] for k,bs in bars.items()}
+              close=past["5M"][-1].c
+              atr=structure(past["15M"])["atr"]
+              levels={}
+              for d in [1,-1]:
+                  levels[d]=[]
+                  for tf,n in (("15M",48),("1H",60),("4H",60)):
+                      bs=past[tf][-n:]
+                      for t,v in reversed(pivots(bs,d)):
+                          if (close-v)*d<=0: continue
+                          # 已被同周期收盘有效击穿且未重建的旧拐点剔除
+                          if any((b.c-v)*d < -atr*.15 for b in bs if b.t>t): continue
+                          levels[d].append((v,tf))
+                  # 同价位跨周期只计一次，保留最高级别
+                  levels[d]=sorted(dict(levels[d]).items(),key=lambda q:abs(q[0]-close))
+              return levels,atr,ref
+
+          def pick_levels(levels,atr,sl):
+              near=levels[0] if levels else None
+              if near is None: return [None,None]
+              far=[z for z in levels if abs(z[0]-near[0])>=max(atr*.6,sl*.35)]
+              return [near,next((z for z in far if z[1]!="15M"),far[0] if far else None)]
+
+          def ob(bs,d):
+              # 最后一次实体突破前五根极值，向前找反向K线
+              for i in range(len(bs)-1,max(5,len(bs)-45),-1):
+                  edge=max(b.h if d==1 else -b.l for b in bs[i-5:i])
+                  if bs[i].c*d<=edge: continue
+                  for b in reversed(bs[i-5:i]):
+                      if (b.c-b.o)*d<0:
+                          if all((x.c-(b.l if d==1 else b.h))*d>=0 for x in bs[i:]):
+                              return b.l,b.h
+                          break
+              return None
+
+          def chain(bars,d,v,tol,ref):
+              # 先扫前高/前低，再由15M收回，最后一根5M独立回测并拒绝
+              b5=bars["5M"]
+              last=b5[-1]
+              def edge(b): return b.l if d==1 else b.h
+              def reject(b): return (b.c-v)*d>0 and (b.c-b.o)*d>0
+              recent=[b for b in bars["15M"] if b.t>ref]
+              swept=[b for b in recent if (edge(b)-v)*d<0]
+              if not swept: return 0,"等扫前低" if d==1 else "等扫前高",None
+              sweep=swept[-1]
+              ext=edge(sweep)
+              closed=[b for b in recent if b.t>=sweep.t and (b.c-v)*d>0]
+              if not closed: return 1,"15M未收回",ext
+              back=closed[0]
+              if any((b.c-v)*d<=0 for b in recent if b.t>back.t): return 1,"15M再次失守",ext
+              if back.t-sweep.t>15*M: return 1,"收回过慢，放弃本次2B",ext
+              if last.t<=back.t: return 2,"已收回，等独立5M复测",ext
+              after=[b for b in b5 if b.t>back.t]
+              if any((edge(b)-ext)*d<=0 or (b.c-v)*d<=0 for b in after):
+                  return 2,"复测破位，取消",ext
+              if any(abs(edge(b)-v)<=tol and reject(b) for b in after[:-1]):
+                  return 2,"首个复测已过，不追",ext
+              if abs(edge(last)-v)>tol or not reject(last): return 2,"等5M回测收拒绝K",ext
+              return 3,"2B收回＋5M复测通过",ext
+
+          def evaluate(s,data,threshold):
+              bars=data["bars"]
+              st={k:structure(bs) for k,bs in bars.items()}
+              big,hour,q,m=[st[k] for k in TF]
+              levels,atr,ref=zones(bars)
+              sl,t1,t2,tick=RULES[s]
+              price=bars["5M"][-1].c
+              tol=max(tick,min(.25*sl,.35*m["atr"]))
+              f=fib([b for b in bars["5M"] if b.t<=ref])
+              ds=[b.delta for b in bars["5M"][-6:]]
+              cvd=sum(ds) if None not in ds else None
+              fund,oi=data["fund"],data["oi"]
+              blocks={d:ob(bars["15M"],d) for d in (1,-1)}
+              rows=[]
+              for d in (1,-1):
+                  for z in pick_levels(levels[d],atr,sl):
+                      name=NAMES[len(rows)]
+                      if not z:
+                          rows.append(dict(name=name,score=0,d=d,why=["无独立结构位"],ok=False))
+                          continue
+                      v,tf=z
+                      stage,msg,ext=chain(bars,d,v,tol,ref)
+                      stop,tp1,tp2=[round(v+d*n,8) for n in (-sl,t1,t2)]
+                      blocker=next((x for x in sorted([x for x,k in levels[-d] if (x-v)*d>0],
+                                    key=lambda x:abs(x-v)) if abs(x-v)<t1-tick/2),None)
+                      block=blocks[d]
+                      confluence=bool(block and block[0]-tol<=v<=block[1]+tol)
+                      fibscore=max([0]+[10 if r in (.618,.786) else 7 for r,x in f[2] if abs(x-v)<=tol])
+                      score=[
+                          18*(big["trend"]==d)+7*(big["align"]==d),
+                          8*(hour["trend"]==d)+6*(q["trend"]==d or stage>=2)+6*(m["trend"]==d or stage==3),
+                          [0,4,9,15][stage],
+                          4*(m["vol"]>=1.1)+4*(cvd is not None and cvd*d>0)+
+                          4*(oi is not None and oi>0 and (price-bars["5M"][-7].c)*d>0)+
+                          3*(fund is not None and fund*d<=.0003),
+                          5*(m["slope"]*d>0)+5*(q["slope"]*d>0),
+                          fibscore, 3*(stage>=1)+2*(tf!="15M" or confluence)]
+                      why=[]
+                      if big["trend"]!=d or big["align"]!=d: why.append("4H未同向")
+                      if hour["trend"]==-d and hour["align"]==-d: why.append("1H反向延续")
+                      if stage!=3: why.append(msg)
+                      if stage==3:
+                          swept_at=max(x.t for x in bars["15M"] if x.t>ref and (x.l<v if d==1 else x.h>v))
+                          if any((b.h>=tp1 if d==1 else b.l<=tp1) for b in bars["5M"] if b.t>swept_at):
+                              why.append("复测前已触及TP1")
+                      if ext is not None and (ext-stop)*d<max(2*tick,.1*m["atr"]): why.append("止损包不住扫单极值")
+                      if abs(price-v)>sl*.25: why.append("偏离入场位")
+                      if blocker is not None: why.append("TP1前有结构位"+p(blocker))
+                      if t1/sl<1.6 or t2/sl<2: why.append("盈亏比不足")
+                      if fund is not None and fund*d>.001: why.append("同向费率过高")
+                      if sum(score)<threshold: why.append("评分不足")
+                      if atr<=0 or m["atr"]<=0 or not bars["5M"][-1].v: why.append("量价异常")
+                      rows.append(dict(name=name,s=s,d=d,v=v,tf=tf,stop=stop,tp1=tp1,tp2=tp2,
+                                   score=sum(score),parts=score,stage=stage,msg=msg,ext=ext,
+                                   ok=not why,why=why,dist=abs(price-v)/sl,block=confluence))
+              return dict(s=s,price=price,st=st,levels=levels,rows=rows,fib=f,blocks=blocks,
+                          cvd=cvd,fund=fund,oi=oi,tol=tol,ref=ref)
+
+          def rank(r):
+              return (r["ok"],r["score"],-r.get("dist",math.inf))
+          def select(reports):
+              return max((r for a in reports for r in a["rows"] if r["ok"]),key=rank,default=None)
+
+          def guard(r,quote):
+              h,l,c=quote
+              d=r["d"]
+              if l<=min(r["stop"],r["tp1"]) or h>=max(r["stop"],r["tp1"]): return False
+              if (c-r["v"])*d<0 or abs(c-r["v"])>.25*RULES[r["s"]][0]: return False
+              return ((l if d==1 else h)-r["ext"])*d>0
+
+          def order(r):
+              return (f'{r["s"]} {p(r["v"])} 确认{side(r["d"])} ｜ 止损 {p(r["stop"])}'
+                      f' ｜ TP1 {p(r["tp1"])} ｜ TP2 {p(r["tp2"])}')
+          def cancel_rule(r):
+              return f'15M收盘{"跌破或等于" if r["d"]==1 else "突破或等于"} {p(r["v"])}，或再触扫单极值 {p(r["ext"])}，撤销未成交计划，不反手'
+          def alert(r,cut,venue):
+              sl,t1,t2,_=RULES[r["s"]]
+              return (f'天赐 · 1模式｜{venue} USDT永续｜{stamp(cut)} 北京时间\n'
+                      f'{order(r)}\n评分 {r["score"]}/100 ｜ 毛盈亏比 1:{t1/sl:.2f}、1:{t2/sl:.2f}\n'
+                      f'4H顺势，扫至 {p(r["ext"])} 后15M收回，5M复测通过。只等原点，不追价。\n'
+                      f'{cancel_rule(r)}。未成交最晚 {stamp(cut+15*M)} 失效。\n'
+                      '只读观察提醒，未扣费用和滑点。评分不代表胜率。')
+          def report_one(a):
+              s=a["s"]
+              big,h,q,m=[a["st"][k] for k in TF]
+              rows=a["rows"]
+              best=max(rows,key=rank)
+              sl,t1,t2,_=RULES[s]
+              d=big["trend"]
+              direction="顺势等"+side(d) if d and big["align"]==d else "大周期未统一，观望"
+              t=[f'## {s}/USDT · 开单分析｜完整版1模式',
+                 f'### 一、综合研判\n\n5M 收盘 **{p(a["price"])}**　｜　{direction}　｜　'+
+                 ("有候选通过，见全局结论" if best["ok"] else "观望"),
+                 '### 二、多周期结构与八步确认',
+                 '|周期|裸K|趋势|EMA20 / 50|MACD柱 / 变化|量比|\n|---|---|---|---:|---:|---:|']
+              for k in TF:
+                  b=a["st"][k]
+                  t[-1]+=f'\n|{k}|{b["swing"]}|{b["desc"]}|{p(b["fast"])} / {p(b["slow"])}|{b["macd"]:.3f} / {b["slope"]:+.3f}|{b["vol"]:.2f}×|'
+              pool=[r for r in rows if "v" in r and (not d or r["d"]==d)]
+              watch=max(pool,key=rank,default=None)
+              chainrows=[
+                  ("大周期定基调",direction),("周期传导","1H "+h["desc"]),
+                  ("周期背离","4H与5M结构相反" if d*m["trend"]<0 else "未见明确反向结构"),
+                  ("跨周期验证","4H与1H同向" if d*h["trend"]>0 else "4H与1H未同向"),
+                  ("高周期压制或支撑",f'{watch["tf"]} 拐点 {p(watch["v"])}' if watch else "缺少顺向参考"),
+                  ("低周期试突破","5M "+m["desc"]+"，复测容差 "+p(a["tol"])),
+                  ("周期共振",f'{sum(b["trend"]==d for b in a["st"].values())}/4 结构同向' if d else "没有明确基调"),
+                  ("时序确认链",watch["msg"] if watch else "等待结构")]
+              t.append("|确认项目|观察结果|\n|---|---|\n"+"\n".join(f"|{k}|{v}|" for k,v in chainrows))
+              t.append("### 三、关键位置与斐波那契")
+              levels=[(v,k) for zs in a["levels"].values() for v,k in zs]
+              t.append(f'以下为 {stamp(a["ref"])} 已知拐点，按与最新收盘价的相对位置排列，突破后仍需复测。')
+              for sign,label in [(1,"上方压力"),(-1,"下方支撑")]:
+                  pts=sorted([(v,k) for v,k in levels if sign*(v-a["price"])>0],reverse=sign<0)
+                  t.append(label+"　"+("　·　".join(f"{p(v)} ({k})" for v,k in pts[:4]) or "无可用拐点"))
+              x,y,ratios=a["fib"]
+              t.append(f'以 {stamp(a["ref"])} 前已确认的 5M 波段 {p(x)} → {p(y)} 计算回撤。' if ratios else "无完整波段")
+              if ratios: t.append("　｜　".join(f"{r:.1%} **{p(v)}**" for r,v in ratios))
+              t.append("### 四、量价与模型评分")
+              t.append("30分钟 OI 变化 "+optional("{:+.2%}",a["oi"])+"　｜　资金费率 "+optional("{:+.4%}",a["fund"])+
+                       "　｜　30分钟 CVD 变化 "+optional("{:+.2f}",a["cvd"])+"（标的币）")
+              t.append("　｜　".join(label+" "+("–".join(map(p,a["blocks"][i])) if a["blocks"][i] else "无")
+                            for i,label in [(1,"15M 潜在需求区"),(-1,"潜在供给区")]))
+              t.append("前高低点仅代表潜在流动性，未接入真实清算热力图。资金字段缺失记零分。")
+              if "parts" in best:
+                  t.append(f'**{best["name"]} · {best["score"]}/100**　'+"　".join(
+                      f"{k} {score}/{v}" for (k,v),score in zip(PARTS.items(),best["parts"])))
+              t.append("### 五、四单比较（候选仅供复核）")
+              table=["|候选|入场|止损|TP1 / 涨跌幅绝对值|TP2 / 涨跌幅绝对值|分数|确认与过滤|",
+                     "|---|---:|---:|---:|---:|---:|---|"]
+              for r in rows:
+                  if "v" not in r:
+                      table.append(f'|{r["name"]}|—|—|—|—|—|无独立拐点|')
+                      continue
+                  v=r["v"]
+                  reason="、".join(dict.fromkeys([r["msg"]]+r["why"]))
+                  table.append(f'|{r["name"]}|{p(v)}|{p(r["stop"])}|{p(r["tp1"])} / {t1/v:.2%}|{p(r["tp2"])} / {t2/v:.2%}|{r["score"]}|{reason}|')
+              t+=["\n".join(table),f"毛盈亏比 1∶{t1/sl:.2f} / 1∶{t2/sl:.2f}。候选按扫单窗口之前的结构生成，已失守位置保留以解释淘汰原因。"]
+              t.append("### 六、两种走势推演")
+              if watch:
+                  v=p(watch["v"])
+                  t.append('''```mermaid
+          flowchart TD
+              A["观察 '''+v+''' 附近流动性"] --> B["扫过后15M收回"]
+              A --> C["15M持续站在失效一侧"]
+              B --> D["5M首次复测，核验风险及评分"]
+              C --> E["放弃计划，禁止立即反手"]
+              D --> F["仅合格者参与跨币种排名"]
+          ```''')
+              else: t.append("暂无顺向拐点，等待形成新的高低点序列。")
+              t.append("### 七、TradingAgents 六角色规则汇总")
+              count=lambda i: sum(b["trend"]==i for b in a["st"].values())
+              roles=[("技术分析",f'4H {big["desc"]}，15M {q["desc"]}'),
+                     ("多头研究",f'{count(1)} 个周期高低点抬高，5M 买量差'+("未知" if a["cvd"] is None else ("为正" if a["cvd"]>0 else "非正"))),
+                     ("空头研究",f'{count(-1)} 个周期高低点降低，15M MACD柱'+("回落" if q["slope"]<0 else "未回落")),
+                     ("交易员",watch["msg"] if watch else "等待结构"),
+                     ("风控","、".join(best["why"]) or "本币候选通过"),
+                     ("决策","参与全局择优" if best["ok"] else "不发单")]
+              t.append("|角色|结论|\n|---|---|\n"+"\n".join(f"|{k}|{v}|" for k,v in roles))
+              return "\n\n".join(t)
+
+          def telegram(msg):
+              token=os.getenv("TG_BOT_TOKEN","").strip()
+              chat=os.getenv("TG_CHAT_ID","").strip()
+              if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+",token) or not re.fullmatch(r"[1-9][0-9]*",chat):
+                  raise ValueError("请设置 TG_BOT_TOKEN 与个人正整数 TG_CHAT_ID")
+              try:
+                  payload=urllib.parse.urlencode(dict(chat_id=chat,text=msg)).encode()
+                  with urllib.request.urlopen("https://api.telegram.org/bot"+token+"/sendMessage",payload,timeout=12) as r:
+                      if not json.load(r).get("ok"): raise ValueError()
+              except Exception:
+                  raise RuntimeError("Telegram 发送未确认，请检查私聊授权、密钥和网络") from None
+
+          def out_file(key,text):
+              path=os.getenv(key)
+              if path:
+                  with open(path,"a",encoding="utf-8") as f: f.write(text+"\n")
+          def save_state(state):
+              STATE.parent.mkdir(exist_ok=True)
+              tmp=STATE.with_suffix(".tmp")
+              tmp.write_text(json.dumps(state),encoding="utf-8")
+              tmp.replace(STATE)
+              out_file("GITHUB_OUTPUT","updated=true")
+          def decision(reports,data,cut,venue,old):
+              # 锁定已通知的单一计划，期间不同时发出第二单。
+              if old and 0<=cut-old["t"]<30*M:
+                  if cut<old["t"]+15*M and not old.get("closed"):
+                      r=old["r"]
+                      s=r["s"]
+                      reason=None
+                      if old["venue"]!=venue or s not in data: reason="行情来源或监测范围改变"
+                      else:
+                          bs=data[s]["bars"]
+                          d=r["d"]
+                          if any((b.c-r["v"])*d<=0 for b in bs["15M"] if b.t>old["t"]):
+                              reason="15M收盘失守"
+                          if any((b.l<=r["ext"] or b.h>=r["tp1"]) if d==1 else
+                                 (b.h>=r["ext"] or b.l<=r["tp1"]) for b in bs["5M"] if b.t>old["t"]):
+                              reason="再触扫单极值或已到第一目标"
+                      if reason:
+                          return f'{s} {p(r["v"])} 原观察计划取消，{reason}。撤销未成交计划，不反手。',dict(old,closed=True)
+                      return f'已提醒 {s} {p(r["v"])}，未成交最晚 {stamp(old["t"]+15*M)} 失效，不重复推送。',None
+                  return "观望｜上次提醒后30分钟内不追加新计划。",None
+              win=select(reports)
+              if not win: return "观望｜本轮没有通过全部条件的方案。",None
+              return alert(win,cut,venue),dict(t=cut,venue=venue,r=win)
+
+          def scan():
+              syms=list(dict.fromkeys(s.strip().upper() for s in (os.getenv("SYMBOLS") or "ETH,BTC").split(",")))
+              if not set(syms)<=set(RULES): raise ValueError("SYMBOLS 仅支持 ETH、BTC，以半角逗号分隔")
+              threshold=int(os.getenv("MIN_SCORE") or "75")
+              if not 1<=threshold<=100: raise ValueError("MIN_SCORE 应为 1 到 100")
+              venue=(os.getenv("EXCHANGE") or "AUTO").strip().upper()
+              if venue not in ("AUTO","BINANCE","OKX"): raise ValueError("EXCHANGE 应为 AUTO、BINANCE 或 OKX")
+              tg=bool(os.getenv("TG_BOT_TOKEN"))
+              if tg!=bool(os.getenv("TG_CHAT_ID")): raise ValueError("Telegram 两个密钥需同时设置")
+              old=json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+              notes=[]
+              for src in (["BINANCE","OKX"] if venue=="AUTO" else [venue]):
+                  cut=now()//(5*M)*5*M
+                  try:
+                      data=batch(src,syms,cut)
+                      break
+                  except Exception as e:
+                      notes.append(src+" 本轮数据不可用（"+str(e)[:100]+"）")
+              else: raise ValueError(" / ".join(notes)+"。已停止本轮信号。")
+              reports=[evaluate(s,data[s],threshold) for s in syms]
+              for a in reports:
+                  if any(r["ok"] for r in a["rows"]):
+                      quote=live_guard(src,a["s"],cut)
+                      for r in a["rows"]:
+                          if r["ok"] and not guard(r,quote):
+                              r["why"].append("盘中已失效或远离入场位")
+                              r["ok"]=False
+              if not 0<=now()-cut<5*M: raise ValueError("扫描跨越5M收盘，废弃本轮，等待重扫")
+              msg,new=decision(reports,data,cut,src,old)
+              if new and not new.get("closed") and now()-cut>150_000:
+                  msg,new="观望｜距5M收盘已超过150秒，本轮不发旧信号。",None
+              status="仅报告，未配置 Telegram" if not tg else "Telegram 已配置，本轮不推送"
+              if new and tg:
+                  telegram(msg)
+                  save_state(new)
+                  status="已发至 Telegram 私聊"
+              header=(f'# 天赐 · 1模式 ｜ {stamp(cut)} 北京时间\n\n{src} USDT 永续 · {", ".join(syms)}'
+                      f' · 最低 {threshold} 分 · {status}\n\n'+"\n\n".join(notes))
+              report=(header+"\n\n**全局判断**　"+msg.replace("\n","  \n")+"\n\n"+
+                      "\n\n---\n\n".join(map(report_one,reports))+"\n\n## 八、最终主策略\n\n"+
+                      msg.replace("\n","  \n")+"\n\n规则评分未经历史胜率校准。收益幅度不含杠杆、费用、资金费及滑点。仅作观察，无自动下单。\n")
+              print(header,msg,sep="\n",flush=True)
+              Path("report.md").write_text(report,encoding="utf-8")
+              out_file("GITHUB_STEP_SUMMARY",report)
+              if not os.getenv("GITHUB_ACTIONS"):
+                  Path("snapshot.json").write_text(json.dumps(dict(cut=cut,venue=src,data=data)),encoding="utf-8")
+
+          def main():
+              cli=argparse.ArgumentParser(description="天赐 · 1模式永续合约监测")
+              cli.add_argument("--loop",action="store_true",help="每5分钟一次")
+              cli.add_argument("--test-message",action="store_true",help="只向配置的本人私聊发一条连通测试")
+              args=cli.parse_args()
+              if args.test_message or os.getenv("TEST_MESSAGE")=="true":
+                  telegram("天赐 · 1模式｜私聊测试成功。本条无交易信号。")
+                  print("私聊测试成功")
+                  return
+              while True:
+                  try: scan()
+                  except Exception as e:
+                      note=f'扫描失败，本次结果不可用。{type(e).__name__} · {str(e)[:220]}'
+                      print(note,flush=True)
+                      out_file("GITHUB_STEP_SUMMARY",note)
+                      Path("report.md").write_text(note,encoding="utf-8")
+                      if not args.loop: raise SystemExit(1)
+                  if not args.loop: break
+                  time.sleep(max(1,((now()//(5*M)+1)*5*M+12000-now())/1000))
+          if __name__=="__main__": main()
+      - name: 保存通知记录
+        if: steps.monitor.outputs.updated == 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .tianci/state.json
+          key: tianci-alert-v1-${{ github.run_id }}-${{ github.run_attempt }}
