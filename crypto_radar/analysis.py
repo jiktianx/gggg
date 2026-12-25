@@ -841,13 +841,14 @@ def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float,
     recent_123 = [p for p in reversals123 if p["age_bars"] <= 24 and p["status"] in ("confirmed", "forming")]
     own_123 = [p for p in recent_123 if p["direction"] == plan.side]
     opposite_123 = [p for p in recent_123 if p["direction"] != plan.side]
+    pattern_adjustment = 0.0
     if own_123:
         strongest = max(own_123, key=lambda p: (p["status"] == "confirmed", p["tf"] == "15m", -p["age_bars"]))
-        bonus = 0.25 if strongest["status"] == "confirmed" else 0.15
-        pattern_raw = clamp(pattern_raw + bonus, 0.0, 1.0)
+        pattern_adjustment += 0.25 if strongest["status"] == "confirmed" else 0.15
         relevant.append(f"{strongest['name']}·{strongest['status']}")
-    elif opposite_123:
-        pattern_raw = clamp(pattern_raw - 0.15, 0.0, 1.0)
+    if opposite_123:
+        pattern_adjustment -= 0.15
+    pattern_raw = clamp(pattern_raw + pattern_adjustment, 0.0, 1.0)
     raw = clamp(0.45 * dow_align + 0.55 * pattern_raw, 0.0, 1.0)
     return raw, {
         "dow_signal": "higher-high/higher-low" if dow_signal > 0 else "lower-high/lower-low" if dow_signal < 0 else "range/mixed",
