@@ -251,7 +251,15 @@ class OKXFutures:
         symbol_to_inst: dict[str, str] = {}
         inst_to_symbol: dict[str, str] = {}
         for x in rows:
-            if x.get("settleCcy") != "USDT" or x.get("ctType") != "linear" or x.get("state") != "live":
+            # OKX instCategory: 1=crypto, 3=tokenised equities, 4=commodities.
+            # This scanner is for crypto only, so the fallback must exclude
+            # stock/commodity swaps that share the same USDT linear format.
+            if (
+                x.get("settleCcy") != "USDT"
+                or x.get("ctType") != "linear"
+                or x.get("state") != "live"
+                or str(x.get("instCategory")) != "1"
+            ):
                 continue
             inst = x.get("instId", "")
             suffix = "-USDT-SWAP"
