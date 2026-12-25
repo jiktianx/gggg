@@ -226,6 +226,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
                 f"{p['tf']} {p['name']}（{status_cn.get(p['status'], p['status'])}）"
                 f" P1={fmt_price(p['p1'], tick)} / P2={fmt_price(p['p2'], tick)} / P3={fmt_price(p['p3'], tick)}，"
                 f"触发=P2 {fmt_price(p['trigger'], tick)}，失效=P3 {fmt_price(p['invalid'], tick)}"
+                f"，距P3 {p.get('age_bars', 0)} 根K线"
                 + ("，P3略破P1属试探" if p.get("trial") else "")
             )
         add("- **123反转结构：** " + "；".join(parts_123) + "。")

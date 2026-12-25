@@ -786,7 +786,15 @@ def _detect_123(states: dict[str, TimeframeState]) -> list[dict[str, Any]]:
                 "p1_index": a.index, "p2_index": b.index, "p3_index": c.index,
                 "confirmed_index": confirm_idx, "age_bars": n - 1 - c.index,
             })
-    return patterns
+    # Keep only the newest completed/forming attempt for each timeframe and
+    # direction. Older overlapping triples are historical evidence, not a
+    # current reversal signal.
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in patterns:
+        key = (item["tf"], item["direction"])
+        if key not in latest or item["p3_index"] > latest[key]["p3_index"]:
+            latest[key] = item
+    return sorted(latest.values(), key=lambda p: (p["p3_index"], p["tf"]), reverse=True)
 
 
 def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float,
@@ -828,8 +836,11 @@ def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float,
     relevant = bulls if sign > 0 else bears
     pattern_raw = clamp(min(1.0, 0.55 + 0.15 * len(set(relevant))) if relevant else 0.20, 0.0, 1.0)
     reversals123 = reversals123 if reversals123 is not None else _detect_123(states)
-    own_123 = [p for p in reversals123 if p["direction"] == plan.side and p["status"] in ("confirmed", "forming")]
-    opposite_123 = [p for p in reversals123 if p["direction"] != plan.side and p["status"] in ("confirmed", "forming")]
+    # A signal older than 24 bars (2h on 5m, 6h on 15m) remains documented
+    # but is stale for entry scoring.
+    recent_123 = [p for p in reversals123 if p["age_bars"] <= 24 and p["status"] in ("confirmed", "forming")]
+    own_123 = [p for p in recent_123 if p["direction"] == plan.side]
+    opposite_123 = [p for p in recent_123 if p["direction"] != plan.side]
     if own_123:
         strongest = max(own_123, key=lambda p: (p["status"] == "confirmed", p["tf"] == "15m", -p["age_bars"]))
         bonus = 0.25 if strongest["status"] == "confirmed" else 0.15
