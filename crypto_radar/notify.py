@@ -43,14 +43,23 @@ def send_telegram(text: str, timeout: float = 20.0) -> bool:
                     f"https://api.telegram.org/bot{token}/getUpdates", timeout=timeout
                 ) as upd:
                     updates = json.loads(upd.read().decode("utf-8")).get("result", [])
-                ids: list[int] = []
+                chats: dict[int, dict[str, int]] = {}
                 for item in updates:
                     message = item.get("message") or item.get("edited_message") or {}
                     chat = message.get("chat", {})
-                    if chat.get("type") == "private" and chat.get("id") and int(chat["id"]) not in ids:
-                        ids.append(int(chat["id"]))
-                if ids:
-                    detail += " | private chats that started this bot: " + ", ".join(str(i) for i in ids[:5])
+                    if chat.get("type") == "private" and chat.get("id"):
+                        cid = int(chat["id"])
+                        rec = chats.setdefault(cid, {"messages": 0, "last": 0, "start": 0})
+                        rec["messages"] += 1
+                        rec["last"] = max(rec["last"], int(message.get("date") or 0))
+                        text_value = str(message.get("text") or "")
+                        if text_value.startswith("/start"):
+                            rec["start"] = max(rec["start"], int(message.get("date") or 0))
+                if chats:
+                    detail += " | private chats that started this bot: " + ", ".join(
+                        f"{cid}(messages={r['messages']},last={r['last']},start={r['start']})"
+                        for cid, r in sorted(chats.items(), key=lambda kv: kv[1]["last"], reverse=True)[:5]
+                    )
             except Exception:
                 pass
         raise RuntimeError(f"Telegram HTTP {exc.code}: {detail[:200]}") from None
