@@ -108,6 +108,8 @@ crypto-radar watch --interval 15m
 
 只设置环境变量即可，不需要修改代码；没有配置时会跳过推送但照常生成报告。程序也兼容 `TG_BOT_TOKEN` / `TG_CHAT_ID` 这两个旧变量名。GitHub 工作流默认使用新的 `TELEGRAM_BOT_TOKEN` 作为独立机器人，避免与仓库原有的“天赐”监控共用同一个机器人；聊天ID可单独设 `TELEGRAM_CHAT_ID`，不设时回退到现有的 `TG_CHAT_ID`（同一个Telegram用户ID）。
 
+`TELEGRAM_CHAT_ID` / `TG_CHAT_ID` 支持用英文逗号分隔多个本人私聊ID，适合主号和小号都接收同一份提醒。
+
 ```powershell
 $env:TELEGRAM_BOT_TOKEN = "你的Bot Token"
 $env:TELEGRAM_CHAT_ID   = "你的Chat ID"
