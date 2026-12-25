@@ -22,8 +22,12 @@ jobs:
         run: python -m pip install .
       - name: Scan every active USDT perpetual
         env:
+          # A new bot token keeps this scanner separate from the old Tianci
+          # bot. The chat id is the user's numeric Telegram id, which is the
+          # same for every bot; reuse the existing TG_CHAT_ID when no new
+          # TELEGRAM_CHAT_ID secret is defined.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
         run: |
           if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
             crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports --notify telegram --alert-min-score 60

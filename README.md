@@ -106,7 +106,7 @@ crypto-radar watch --interval 15m
 
 ### 可选 Telegram 推送
 
-只设置环境变量即可，不需要修改代码；没有配置时会跳过推送但照常生成报告。程序也兼容 `TG_BOT_TOKEN` / `TG_CHAT_ID` 这两个旧变量名；GitHub 工作流使用独立的 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` Secrets，避免与仓库原有的“天赐”监控重复推送。
+只设置环境变量即可，不需要修改代码；没有配置时会跳过推送但照常生成报告。程序也兼容 `TG_BOT_TOKEN` / `TG_CHAT_ID` 这两个旧变量名。GitHub 工作流默认使用新的 `TELEGRAM_BOT_TOKEN` 作为独立机器人，避免与仓库原有的“天赐”监控共用同一个机器人；聊天ID可单独设 `TELEGRAM_CHAT_ID`，不设时回退到现有的 `TG_CHAT_ID`（同一个Telegram用户ID）。
 
 ```powershell
 $env:TELEGRAM_BOT_TOKEN = "你的Bot Token"
