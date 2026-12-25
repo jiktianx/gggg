@@ -422,8 +422,13 @@ def _build_plans(
         base_ticks = int((Decimal(str(base_stop_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
         cap_ticks = int((Decimal(str(cap_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
         allowed_ticks = min(base_ticks, cap_ticks)
-        if allowed_ticks >= 5:
-            risk_ticks = (allowed_ticks // 5) * 5
+        if cap_ticks >= 5:
+            # At least one 5-tick unit is needed for an exact 1.2 ratio.  If the
+            # ATR budget is only 1-4 ticks, widen to 5 ticks as long as the hard
+            # margin-loss cap still allows it.
+            risk_ticks = max(5, (allowed_ticks // 5) * 5)
+            if risk_ticks > cap_ticks:
+                risk_ticks = (cap_ticks // 5) * 5
             reward_ticks = (risk_ticks // 5) * 6
         else:
             # Ultra-coarse tick relative to the price: retain at least one tick

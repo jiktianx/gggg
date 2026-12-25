@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
@@ -28,17 +29,33 @@ def send_telegram(text: str, timeout: float = 20.0) -> bool:
             headers={"Content-Type": "application/json", "User-Agent": "crypto-radar-cli/1.0"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                if body.get("ok"):
-                    sent += 1
-        except urllib.error.HTTPError as exc:
+        delivered = False
+        last_error = ""
+        for attempt in range(3):
             try:
-                detail = json.loads(exc.read().decode("utf-8", "replace")).get("description", "")
-            except Exception:
-                detail = ""
-            errors.append(f"chat {target}: HTTP {exc.code} {detail[:120]}")
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    if body.get("ok"):
+                        delivered = True
+                        break
+                    last_error = f"chat {target}: API returned ok=false"
+            except urllib.error.HTTPError as exc:
+                try:
+                    detail = json.loads(exc.read().decode("utf-8", "replace")).get("description", "")
+                except Exception:
+                    detail = ""
+                last_error = f"chat {target}: HTTP {exc.code} {detail[:120]}"
+                # Retry rate-limit and server errors only.
+                if exc.code != 429 and exc.code < 500:
+                    break
+            except (urllib.error.URLError, OSError) as exc:
+                last_error = f"chat {target}: {type(exc).__name__}: {exc}"
+            if attempt < 2:
+                time.sleep(0.7 * (attempt + 1))
+        if delivered:
+            sent += 1
+        else:
+            errors.append(last_error or f"chat {target}: failed")
     if sent:
         return True
     raise RuntimeError("Telegram delivery failed: " + "; ".join(errors)[:400])
