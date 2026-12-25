@@ -32,4 +32,25 @@ def send_telegram(text: str, timeout: float = 20.0) -> bool:
             detail = json.loads(exc.read().decode("utf-8", "replace")).get("description", "")
         except Exception:
             detail = ""
+        if exc.code == 400:
+            # Chat ids are not readable from GitHub Secrets after they are
+            # saved. When a newly-created bot reports "chat not found", surface
+            # only the private chat ids that have already started this bot so
+            # the owner can correct TELEGRAM_CHAT_ID. No message text is read
+            # or printed here.
+            try:
+                with urllib.request.urlopen(
+                    f"https://api.telegram.org/bot{token}/getUpdates", timeout=timeout
+                ) as upd:
+                    updates = json.loads(upd.read().decode("utf-8")).get("result", [])
+                ids: list[int] = []
+                for item in updates:
+                    message = item.get("message") or item.get("edited_message") or {}
+                    chat = message.get("chat", {})
+                    if chat.get("type") == "private" and chat.get("id") and int(chat["id"]) not in ids:
+                        ids.append(int(chat["id"]))
+                if ids:
+                    detail += " | private chats that started this bot: " + ", ".join(str(i) for i in ids[:5])
+            except Exception:
+                pass
         raise RuntimeError(f"Telegram HTTP {exc.code}: {detail[:200]}") from None
