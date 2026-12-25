@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .exchange import ExchangeError
+from .exchange import DEFAULT_LIMITS, ExchangeError
 from .notify import send_telegram, telegram_configured
 from .report import best_order_message
 from .scanner import print_summary, run_scan, save_result
@@ -49,7 +49,12 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--exchange", choices=["auto", "binance", "okx"], default="auto",
                    help="行情源：auto=先Binance，遇地区限制/故障自动切OKX（默认）；也可强制binance或okx")
     p.add_argument("--min-volume", type=_nonnegative_float, default=5_000_000.0, help="评优池的24h USDT成交额下限（默认5,000,000；设为0可纳入低流动性币种）")
-    p.add_argument("--limit", type=_positive_int, default=100, help="每个周期获取的已收盘K线根数（默认100；增大将增加API权重）")
+    p.add_argument("--limit", type=_positive_int, default=None,
+                   help="兼容旧版的统一覆盖：所有周期都取N根已收盘K线；不设则逐周期使用默认4H100/1H150/15M200/5M250")
+    p.add_argument("--limit-4h", type=_positive_int, default=DEFAULT_LIMITS["4h"], help="4H最多取多少根已收盘K线（默认100）")
+    p.add_argument("--limit-1h", type=_positive_int, default=DEFAULT_LIMITS["1h"], help="1H最多取多少根已收盘K线（默认150）")
+    p.add_argument("--limit-15m", type=_positive_int, default=DEFAULT_LIMITS["15m"], help="15M最多取多少根已收盘K线（默认200）")
+    p.add_argument("--limit-5m", type=_positive_int, default=DEFAULT_LIMITS["5m"], help="5M最多取多少根已收盘K线（默认250）")
     p.add_argument("--workers", type=_positive_int, default=6, help="并发请求线程数（默认6）")
     p.add_argument("--max-symbols", type=_positive_int, default=None, help="按24h成交额从高到低只扫描前N个（调试用）")
     p.add_argument("--risk-mode", choices=["atr", "percent", "absolute"], default="atr",
@@ -90,6 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _scan_once(args: argparse.Namespace) -> int:
     symbols = [x.strip().upper() for x in args.symbols.split(",") if x.strip()] if args.symbols else None
+    limits = args.limit if args.limit is not None else {
+        "4h": args.limit_4h, "1h": args.limit_1h, "15m": args.limit_15m, "5m": args.limit_5m,
+    }
     if args.min_loss_pct > args.max_loss_pct:
         print("扫描失败：--min-loss-pct 不能大于 --max-loss-pct。", file=sys.stderr)
         return 1
@@ -101,7 +109,7 @@ def _scan_once(args: argparse.Namespace) -> int:
             exchange=args.exchange,
             symbols=symbols,
             min_volume=args.min_volume,
-            limit=args.limit,
+            limit=limits,
             workers=args.workers,
             max_symbols=args.max_symbols,
             risk_mode=args.risk_mode,

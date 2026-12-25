@@ -21,6 +21,23 @@ class ExchangeError(RuntimeError):
 
 INTERVALS = {"4h": 240, "1h": 60, "15m": 15, "5m": 5}
 TIMEFRAMES = list(INTERVALS)
+DEFAULT_LIMITS = {"4h": 100, "1h": 150, "15m": 200, "5m": 250}
+
+
+def normalize_timeframe_limits(limit: int | dict[str, int] | None = None) -> dict[str, int]:
+    """Return a positive closed-candle limit for every analysis timeframe."""
+    if limit is None:
+        return dict(DEFAULT_LIMITS)
+    if isinstance(limit, int):
+        value = max(55, int(limit))
+        return {tf: value for tf in TIMEFRAMES}
+    out: dict[str, int] = {}
+    for tf in TIMEFRAMES:
+        value = int(limit.get(tf, DEFAULT_LIMITS[tf]))
+        if value < 55:
+            raise ValueError(f"{tf} K线数量至少需要55根，收到{value}")
+        out[tf] = value
+    return out
 
 
 class WeightLimiter:
@@ -467,14 +484,16 @@ def fetch_symbol_frames(
     client: BinanceFutures,
     symbol: str,
     now_ms: int,
-    limit: int = 100,
+    limit: int | dict[str, int] | None = None,
 ) -> dict[str, list[Candle]]:
     frames: dict[str, list[Candle]] = {}
+    limits = normalize_timeframe_limits(limit)
     for tf in TIMEFRAMES:
-        raw = client.klines(symbol, tf, limit=limit)
+        requested = limits[tf]
+        raw = client.klines(symbol, tf, limit=requested)
         closed = drop_unclosed(raw, now_ms)
-        # Keep the newest `limit` closed bars that the endpoint supplied.
-        frames[tf] = closed[-limit:]
+        # Keep up to the newest per-timeframe count of truly closed bars.
+        frames[tf] = closed[-requested:]
     return frames
 
 
@@ -482,15 +501,16 @@ def fetch_all_frames(
     client: BinanceFutures,
     symbols: list[str],
     now_ms: int,
-    limit: int = 100,
+    limit: int | dict[str, int] | None = None,
     workers: int = 6,
     progress: Any = None,
 ) -> tuple[dict[str, dict[str, list[Candle]]], dict[str, str]]:
     frames: dict[str, dict[str, list[Candle]]] = {}
     errors: dict[str, str] = {}
+    limits = normalize_timeframe_limits(limit)
 
     def one(symbol: str) -> tuple[str, dict[str, list[Candle]]]:
-        return symbol, fetch_symbol_frames(client, symbol, now_ms, limit=limit)
+        return symbol, fetch_symbol_frames(client, symbol, now_ms, limit=limits)
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = {pool.submit(one, s): s for s in symbols}

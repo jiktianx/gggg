@@ -130,7 +130,11 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add(f"**杠杆口径：** EasiCoin该合约单仓最大杠杆 **{a.leverage:.0f}倍**（逐币读取，来源：{a.leverage_source}）；非统一杠杆。  ")
     add(f"**仓位口径：** 账户本金 **{a.account_equity_usdt:,.2f} USDT**；单次开仓保证金 **{a.margin_per_trade_usdt:,.2f} USDT**"
         f"（占本金 {a.margin_per_trade_usdt / a.account_equity_usdt * 100:.2f}%）；名义仓位 = 保证金 × 该币EasiCoin杠杆 = **{a.notional_per_trade_usdt:,.2f} USDT**。  ")
-    add(f"**K线口径：** 4H / 1H / 15M / 5M 各最多 {meta.get('limit', 100)} 根，仅使用已收盘K线；不引用未来数据。  ")
+    kline_limits = meta.get("kline_limits")
+    if not isinstance(kline_limits, dict):
+        old_limit = meta.get("limit", 100)
+        kline_limits = {tf: old_limit for tf in ("4h", "1h", "15m", "5m")}
+    add(f"**K线口径：** 4H最多 {kline_limits['4h']} 根、1H最多 {kline_limits['1h']} 根、15M最多 {kline_limits['15m']} 根、5M最多 {kline_limits['5m']} 根；仅使用已收盘K线，不引用未来数据。  ")
     add("**评分定位：** 本报告是技术面自动排序，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
     add("")
     add("## 一、当前行情综合研判")

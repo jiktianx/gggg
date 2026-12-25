@@ -9,7 +9,7 @@
 ## 1. 核心能力
 
 - 自动发现全部 Binance USDT 永续合约（当前约 500+ 个，随交易所调整）
-- 4H、1H、15M、5M 各取最多 100 根**已收盘** K线，自动剔除未收盘K线，不引用未来数据
+- **逐周期 K线根数：4H最多100根、1H最多150根、15M最多200根、5M最多250根**；全部只取**已收盘**K线，自动剔除未收盘K线，不引用未来数据
 - 纯标准库：EMA、MACD、RSI、ATR、摆动高低点、支撑压力聚类、斐波那契、成交量/主动买卖代理、资金费率
 - 四单观察方案：回踩确认多、深度回调多、反弹受阻空、高位诱多空
 - **单点入场，不扩展区间**；逐币读取 **EasiCoin官方单仓最大杠杆**；保证金止损区间 **120%–200%**；盈亏比要求 **1:1.5以上**
@@ -104,7 +104,11 @@ crypto-radar test-telegram
 | `--symbols` | 全市场 | 逗号分隔合约，如 `BTCUSDT,ETHUSDT` |
 | `--exchange` | `auto` | `auto`=优先Binance、遇地区限制/故障切OKX；也可选 `binance`、`okx` 强制单一行情源。GitHub Actions 云主机建议保持 `auto` |
 | `--min-volume` | `5000000` | 评优池的24h USDT成交额下限；底层仍会请求全量后再筛选。设为 `0` 全量参与排名（低流动性币种滑点与插针风险更高） |
-| `--limit` | `100` | 每个周期 K线根数；>100 会提高 Binance 请求权重 |
+| `--limit` | 不设 | 兼容旧版的统一覆盖：设N时四个周期都取N根；不设则使用下面的逐周期默认值 |
+| `--limit-4h` | `100` | 4H最多取100根已收盘K线 |
+| `--limit-1h` | `150` | 1H最多取150根已收盘K线 |
+| `--limit-15m` | `200` | 15M最多取200根已收盘K线 |
+| `--limit-5m` | `250` | 5M最多取250根已收盘K线 |
 | `--workers` | `6` | 并发线程数；有全局限速滑动窗口，不建议超过10 |
 | `--max-symbols` | 不限制 | 仅取成交额前 N 个（调试/快速试跑） |
 | `--output-dir` | `reports` | 输出目录 |
@@ -240,7 +244,7 @@ crypto-radar watch --interval 15m --min-volume 5000000
 - 主数据源：`https://fapi.binance.com` 公共 USDⓈ-M 永续接口。`--exchange auto`（默认）在 Binance 返回 HTTP 451/网络错误时自动切换到 `https://www.okx.com/api/v5` 的加密货币 USDT 线性永续（`instCategory=1`，约288个；自动排除股票/商品类代币合约）。
 - Binance接口：`/fapi/v1/exchangeInfo`、`/fapi/v1/time`、`/fapi/v1/ticker/24hr`、`/fapi/v1/premiumIndex`、`/fapi/v1/klines`、`/futures/data/openInterestHist`。OKX接口：`/public/instruments`、`/public/time`、`/market/tickers`、`/market/candles`、`/public/funding-rate`、`/rubik/stat/contracts/open-interest-history`、`/rubik/stat/taker-volume`。
 - 仅保留 `close_time < now` 的K线；同一轮的4H/1H/15M/5M都截止到扫描时刻，不使用未来数据
-- 每轮约 517×4≈2068 个K线请求（OKX约288×4≈1152个）；客户端使用滑动窗口请求权重/速率保护并对429/网络错误重试
+- 每轮分析155个交集合约，每个合约4个周期=620个K线请求；4H/1H/15M/5M分别取100/150/200/250根已收盘K线（OKX请求limit比目标多2根用于剔除未收盘）。客户端使用滑动窗口请求权重/速率保护并对429/网络错误重试；`latest.json.meta.closed_candle_counts`记录每周期实际请求和取得的最小/最大/平均根数用于核验。
 - **真实接入**：OKX每合约的公开Funding、OI历史（最后12根5M，算名义持仓美元值及变化%）；CVD方向使用OKX rubik的taker buy/sell成交额，按基础币种全合约聚合、最后12根5M，是聚合代理而非单合约逐笔CVD。Binance可用时用每合约的官方OI历史与K线takerBuyQuote。 
 - **缺失/近似**：没有接入真实清算热力图和清算密集区（公开REST无逐档强平数据，报告明确写“缺失”，不伪造）；订单块/FVG/123/2B为公开K线的规则化近似，不是人工标注；未计资金费率累计、手续费、滑点、盘口冲击和链上数据。
 - Binance API在部分地区/网络返回HTTP451时，`auto`会用OKX回退；每个合约的衍生品数据获取失败不会中断扫描，该币相应指标按中性0.5并记录来源/缺失，失败合约写入`latest.json.meta.errors`，不进入排名。

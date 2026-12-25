@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .analysis import analyze_symbol
-from .exchange import BinanceFutures, OKXFutures, ExchangeError, TIMEFRAMES, fetch_all_frames, get_perpetual_universe
+from .exchange import (
+    BinanceFutures, OKXFutures, ExchangeError, TIMEFRAMES,
+    fetch_all_frames, get_perpetual_universe, normalize_timeframe_limits,
+)
 from .leverage import LeverageBook, load_easicoin_leverage
 from .models import SymbolAnalysis
 from .report import best_order_message, render_markdown
@@ -41,7 +44,7 @@ def _run_scan_client(
     *,
     symbols: list[str] | None = None,
     min_volume: float = 5_000_000.0,
-    limit: int = 100,
+    limit: int | dict[str, int] | None = None,
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
@@ -90,7 +93,8 @@ def _run_scan_client(
     if max_symbols:
         selected = selected[: max(1, max_symbols)]
 
-    frames, errors = fetch_all_frames(client, selected, now_ms, limit=limit, workers=workers, progress=progress)
+    frame_limits = normalize_timeframe_limits(limit)
+    frames, errors = fetch_all_frames(client, selected, now_ms, limit=frame_limits, workers=workers, progress=progress)
     derivatives: dict[str, dict[str, Any]] = {}
     if hasattr(client, "derivatives_snapshot"):
         def fetch_derivatives(sym: str) -> tuple[str, dict[str, Any]]:
@@ -177,6 +181,15 @@ def _run_scan_client(
 
     cst = timezone(timedelta(hours=8))
     now_dt = datetime.fromtimestamp(now_ms / 1000.0, timezone.utc)
+    candle_counts: dict[str, dict[str, float | int]] = {}
+    for tf in TIMEFRAMES:
+        counts = [len(frames[s].get(tf, [])) for s in frames]
+        if counts:
+            candle_counts[tf] = {
+                "requested": frame_limits[tf],
+                "min": min(counts), "max": max(counts),
+                "avg": round(sum(counts) / len(counts), 2),
+            }
     meta = {
         "generated_at_utc": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "now_utc": now_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -192,7 +205,9 @@ def _run_scan_client(
         "analyzed": len(results),
         "eligible": len(eligible),
         "min_volume": min_volume,
-        "limit": limit,
+        "limit": frame_limits,
+        "kline_limits": frame_limits,
+        "closed_candle_counts": candle_counts,
         "timeframes": TIMEFRAMES,
         "score_weights": {
             "历史转折点与针头位置": 25,
@@ -246,7 +261,7 @@ def run_scan(
     exchange: str = "auto",
     symbols: list[str] | None = None,
     min_volume: float = 5_000_000.0,
-    limit: int = 100,
+    limit: int | dict[str, int] | None = None,
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
