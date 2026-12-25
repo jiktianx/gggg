@@ -167,7 +167,13 @@ class SymbolAnalysis:
     scanner_note: str = ""
     risk_mode: str = "atr"
     provider: str = "binance"
-    max_loss_pct: float = 2.0
+    leverage: float = 200.0
+    max_loss_pct: float = 200.0  # percent of margin, not percent of price
+
+    @property
+    def max_price_stop_pct(self) -> float:
+        """Maximum adverse PRICE move implied by the margin loss limit."""
+        return self.max_loss_pct / self.leverage if self.leverage > 0 else 0.0
 
     def compact_dict(self) -> dict[str, Any]:
         best = self.watch or (self.plans[0] if self.plans else None)
@@ -237,7 +243,9 @@ class SymbolAnalysis:
                 "invalidation_price": best.invalidation_price if best else None,
                 "scenario": self.scenario,
                 "eligible": self.eligible,
+                "leverage": self.leverage,
                 "max_loss_pct": self.max_loss_pct,
+                "max_price_stop_pct": self.max_price_stop_pct,
                 "exclusion_reason": self.exclusion_reason,
                 "invalid_plans": self.invalid_plans,
                 "scanner_note": self.scanner_note,

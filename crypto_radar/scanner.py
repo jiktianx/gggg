@@ -43,7 +43,8 @@ def _run_scan_client(
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
-    max_loss_pct: float = 2.0,
+    leverage: float = 200.0,
+    max_loss_pct: float = 200.0,
     progress: Progress | None = None,
 ) -> ScanResult:
     progress = progress or _default_progress
@@ -99,6 +100,7 @@ def _run_scan_client(
                 min_volume=min_volume,
                 risk_mode=risk_mode,
                 provider=getattr(client, "provider", "binance"),
+                leverage=leverage,
                 max_loss_pct=max_loss_pct,
             )
             results.append(a)
@@ -140,13 +142,16 @@ def _run_scan_client(
             "流动性位置": 5,
         },
         "risk_policy": {
+            "leverage": leverage,
             "max_loss_pct": max_loss_pct,
+            "max_loss_pct_basis": "margin",
+            "max_price_stop_pct": max_loss_pct / leverage,
             "take_profit_rr": 1.2,
         },
         "point_mode": {
-            "atr": "Stop baseline = ATR14(5m); capped at max_loss_pct of this plan's entry; take profit = 1.2 * actual stop distance",
-            "percent": "Stop baseline = entry price * 0.53%; capped at max_loss_pct; take profit = 1.2 * actual stop distance",
-            "absolute": "Stop baseline = 12 price units; capped at max_loss_pct; take profit = 1.2 * actual stop distance",
+            "atr": "Stop baseline = ATR14(5m); price stop capped at max loss % / leverage; take profit = 1.2 * actual stop distance",
+            "percent": "Stop baseline = entry price * 0.53%; price stop capped at max loss % / leverage; take profit = 1.2 * actual stop distance",
+            "absolute": "Stop baseline = 12 price units; price stop capped at max loss % / leverage; take profit = 1.2 * actual stop distance",
         }.get(risk_mode, risk_mode),
         "risk_mode": risk_mode,
         "errors": errors,
@@ -165,7 +170,8 @@ def run_scan(
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
-    max_loss_pct: float = 2.0,
+    leverage: float = 200.0,
+    max_loss_pct: float = 200.0,
     progress: Progress | None = None,
 ) -> ScanResult:
     """Scan using Binance, OKX, or automatic Binance→OKX fallback.
@@ -197,6 +203,7 @@ def run_scan(
                 workers=workers,
                 max_symbols=max_symbols,
                 risk_mode=risk_mode,
+                leverage=leverage,
                 max_loss_pct=max_loss_pct,
                 progress=progress,
             )
@@ -254,7 +261,8 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         writer.writerow([
             "symbol", "price", "score", "status", "plan_no", "kind", "side",
             "entry", "stop", "take_profit", "stop_pct", "risk_reward",
-            "reward_pct", "max_loss_pct", "risk_cap_applied",
+            "reward_pct", "leverage", "margin_loss_pct", "margin_gain_pct",
+            "max_loss_pct_margin", "max_price_stop_pct", "risk_cap_applied",
         ])
         for analysis in result.results:
             for plan in analysis.plans:
@@ -262,7 +270,10 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
                     analysis.symbol, analysis.price, analysis.score_total, analysis.score_status,
                     plan.order_no, plan.kind, plan.side, plan.entry, plan.stop, plan.tp1,
                     f"{plan.stop_pct:.4f}", f"{plan.rr1:.4f}", f"{plan.return1_pct:.4f}",
-                    analysis.max_loss_pct, str(plan.risk_cap_applied).lower(),
+                    analysis.leverage, f"{plan.stop_pct * analysis.leverage:.4f}",
+                    f"{plan.return1_pct * analysis.leverage:.4f}",
+                    analysis.max_loss_pct, analysis.max_price_stop_pct,
+                    str(plan.risk_cap_applied).lower(),
                 ])
     return {
         "markdown": latest_md,

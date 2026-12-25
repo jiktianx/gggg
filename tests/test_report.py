@@ -36,7 +36,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(sum(SCORE_MAX.values()), 100)
         self.assertEqual(md.count("确认模式"), 1)
         self.assertNotIn("NaN", md)
-        self.assertIn("未乘杠杆", md)
+        self.assertIn("倍杠杆", md)
+        self.assertIn("单笔最大保证金亏损≤200%", md)
+        self.assertIn("对应**价格止损距离≤1.00%**", md)
         self.assertNotIn("第二止盈", md)
         self.assertIn("盈亏比固定校验为 1:1.2", md)
 

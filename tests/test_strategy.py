@@ -69,13 +69,17 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual([p.order_no for p in a.plans], [1, 2, 3, 4])
         self.assertTrue(a.eligible)
         self.assertIsNotNone(a.watch)
+        self.assertEqual(a.leverage, 200.0)
+        self.assertEqual(a.max_loss_pct, 200.0)
+        self.assertAlmostEqual(a.max_price_stop_pct, 1.0)
         for p in a.plans:
             self.assertEqual(p.stop_points, 12.0)
             self.assertEqual(p.tp1_points, 14.4)
             self.assertGreater(p.stop_distance, 0)
             self.assertGreater(p.tp1_distance, p.stop_distance)
             self.assertAlmostEqual(p.rr1, 1.2, places=9)
-            self.assertLessEqual(p.stop_pct, a.max_loss_pct + 1e-9)
+            self.assertLessEqual(p.stop_pct, a.max_price_stop_pct + 1e-9)
+            self.assertLessEqual(p.stop_pct * a.leverage, a.max_loss_pct + 1e-7)
             self.assertFalse(hasattr(p, "tp2"))
             # directional geometry
             if p.side == "long":
@@ -91,21 +95,23 @@ class StrategyTests(unittest.TestCase):
         frames = synthetic_frames(vol=0.25)
         a = analyze_symbol(
             "VOLATILEUSDT", "VOLATILE", frames,
-            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0, max_loss_pct=2.0,
+            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0,
         )
         self.assertTrue(any(p.risk_cap_applied for p in a.plans))
         for p in a.plans:
-            self.assertLessEqual(p.stop_pct, 2.0 + 1e-9)
+            self.assertLessEqual(p.stop_pct, 1.0 + 1e-9)
+            self.assertLessEqual(p.stop_pct * a.leverage, 200.0 + 1e-7)
             self.assertAlmostEqual(p.rr1, 1.2, places=9)
 
     def test_custom_loss_cap(self):
         frames = synthetic_frames(vol=0.05)
         a = analyze_symbol(
             "CAPUSDT", "CAP", frames,
-            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0, max_loss_pct=0.5,
+            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0, max_loss_pct=100.0,
         )
         for p in a.plans:
             self.assertLessEqual(p.stop_pct, 0.5 + 1e-9)
+            self.assertLessEqual(p.stop_pct * a.leverage, 100.0 + 1e-7)
             self.assertAlmostEqual(p.rr1, 1.2, places=9)
 
     def test_full_dict_is_json_serializable(self):

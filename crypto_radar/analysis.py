@@ -376,7 +376,7 @@ def _build_plans(
     fibs: dict[str, dict[str, Any] | None],
     funding_rate: float,
     risk_mode: str = "atr",
-    max_loss_pct: float = 2.0,
+    max_price_stop_pct: float = 1.0,
 ) -> list[Plan]:
     atr5 = states["5m"].atr
     if risk_mode == "percent":
@@ -409,13 +409,14 @@ def _build_plans(
             low_sources=list(raw_level.low_sources),
         )
         entry = level.price
-        # Hard risk cap: per-plan price stop distance may never exceed the
-        # configured percentage of that plan's own entry price (default 2.00%).
+        # Hard risk cap: per-plan PRICE stop distance may never exceed the
+        # equivalent price move (max margin loss / leverage; at 200x leverage
+        # a 200%-of-margin loss cap means a 1.00% adverse price move).
         # Work in whole ticks.  For normal risk sizes we take the largest
         # multiple of 5 ticks that fits both the volatility budget and the
         # loss cap.  A stop of 5*n ticks then has an EXACT tick-aligned reward
         # of 6*n ticks: 6n / 5n = 1.20, even after exchange price rounding.
-        cap_distance = entry * max_loss_pct / 100.0
+        cap_distance = entry * max_price_stop_pct / 100.0
         risk_cap_applied = base_stop_distance > cap_distance
         tick_d = Decimal(str(tick))
         base_ticks = int((Decimal(str(base_stop_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
@@ -645,7 +646,8 @@ def _primary_direction(states: dict[str, TimeframeState], best: Plan) -> str:
     return "区间等待方向"
 
 
-def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int, max_loss_pct: float = 2.0) -> list[tuple[str, str]]:
+def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int,
+                leverage: float = 200.0, max_loss_pct: float = 200.0, max_price_stop_pct: float = 1.0) -> list[tuple[str, str]]:
     s4, s1, s15 = states["4h"], states["1h"], states["15m"]
     short = best.side == "short"
     if s4.bias <= -0.25:
@@ -658,7 +660,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         bull = f"小周期仍有反弹空间，上方先看 {fmt_price(best.entry, tick)} 附近压力"
         bear = f"关注 {fmt_price(best.entry, tick)} 附近诱多反转与冲高回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追空，等待 {best.kind} 触发"
-        risk = f"单笔止损幅度≤{max_loss_pct:.2f}%，盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"{leverage:.0f}x杠杆，保证金亏损≤{max_loss_pct:.0f}%（对应价格止损≤{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     else:
         bull = f"关注 {fmt_price(best.entry, tick)} 附近承接与止跌反转结构"
@@ -667,7 +669,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         else:
             bear = f"大周期仍有压制，反弹至 {fmt_price(best.entry, tick)} 附近需防再次回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追多，等待 {best.kind} 触发"
-        risk = f"单笔止损幅度≤{max_loss_pct:.2f}%，盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"{leverage:.0f}x杠杆，保证金亏损≤{max_loss_pct:.0f}%（对应价格止损≤{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     return [
         ("TA技术分析师", ta),
@@ -724,10 +726,14 @@ def analyze_symbol(
     min_volume: float = 1_000_000.0,
     risk_mode: str = "atr",
     provider: str = "binance",
-    max_loss_pct: float = 2.0,
+    leverage: float = 200.0,
+    max_loss_pct: float = 200.0,
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
+    if leverage <= 0 or max_loss_pct <= 0:
+        raise ValueError("leverage and max_loss_pct must be positive")
+    max_price_stop_pct = max_loss_pct / leverage
     states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
     label_timeframes(states)
     atr5 = states["5m"].atr
@@ -736,7 +742,7 @@ def analyze_symbol(
     fibs = find_fib_legs(states)
     plans = _build_plans(
         states, price, tick, r1, r2, s1, s2, fibs, funding_rate,
-        risk_mode=risk_mode, max_loss_pct=max_loss_pct,
+        risk_mode=risk_mode, max_price_stop_pct=max_price_stop_pct,
     )
     best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
 
@@ -766,7 +772,7 @@ def analyze_symbol(
     operation = f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
     # Put strongest/most relevant resistance in the high-timeframe label.
-    roles = _role_table(states, best, price, tick, total, max_loss_pct)
+    roles = _role_table(states, best, price, tick, total, leverage, max_loss_pct, max_price_stop_pct)
 
     # Narrative sentence, deliberately constrained to measurements.
     if states["4h"].bias < -0.2 and states["1h"].bias > 0.05:
@@ -815,6 +821,7 @@ def analyze_symbol(
         scanner_note="基于已收盘K线的规则化扫描；不含订单簿、清算热力图，未使用未来K线。",
         risk_mode=risk_mode,
         provider=provider,
+        leverage=leverage,
         max_loss_pct=max_loss_pct,
     )
     return analysis
