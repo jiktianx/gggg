@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .exchange import BinanceFutures, ExchangeError
+from .exchange import ExchangeError
 from .notify import send_telegram, telegram_configured
 from .report import best_order_message
 from .scanner import print_summary, run_scan, save_result
@@ -38,7 +38,9 @@ def _duration(text: str) -> float:
 
 
 def _add_scan_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--symbols", help="逗号分隔的 Binance USDT 永续合约，例如 BTCUSDT,ETHUSDT；不填则扫描全市场")
+    p.add_argument("--symbols", help="逗号分隔的 USDT 永续合约，例如 BTCUSDT,ETHUSDT；不填则扫描全市场")
+    p.add_argument("--exchange", choices=["auto", "binance", "okx"], default="auto",
+                   help="行情源：auto=先Binance，遇地区限制/故障自动切OKX（默认）；也可强制binance或okx")
     p.add_argument("--min-volume", type=_nonnegative_float, default=5_000_000.0, help="评优池的24h USDT成交额下限（默认5,000,000；设为0可纳入低流动性币种）")
     p.add_argument("--limit", type=_positive_int, default=100, help="每个周期获取的已收盘K线根数（默认100；增大将增加API权重）")
     p.add_argument("--workers", type=_positive_int, default=6, help="并发请求线程数（默认6）")
@@ -68,11 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _scan_once(args: argparse.Namespace, client: BinanceFutures) -> int:
+def _scan_once(args: argparse.Namespace) -> int:
     symbols = [x.strip().upper() for x in args.symbols.split(",") if x.strip()] if args.symbols else None
     try:
         result = run_scan(
-            client,
+            exchange=args.exchange,
             symbols=symbols,
             min_volume=args.min_volume,
             limit=args.limit,
@@ -116,15 +118,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "scan":
-        return _scan_once(args, BinanceFutures())
+        return _scan_once(args)
     if args.command == "watch":
-        client = BinanceFutures()
         count = 0
         try:
             while args.iterations <= 0 or count < args.iterations:
                 count += 1
                 print(f"\n===== crypto-radar watch · round {count} · {time.strftime('%Y-%m-%d %H:%M:%S')} =====", flush=True)
-                _scan_once(args, client)
+                _scan_once(args)
                 if args.iterations > 0 and count >= args.iterations:
                     break
                 time.sleep(args.interval)

@@ -48,8 +48,33 @@ class WeightLimiter:
             time.sleep(max(0.1, wait))
 
 
+class RequestWindowLimiter:
+    """Sliding-window limiter for APIs whose documentation uses request count."""
+
+    def __init__(self, max_calls: int = 18, window: float = 2.0):
+        self.max_calls = max_calls
+        self.window = window
+        self.events: deque[float] = deque()
+        self.lock = threading.Lock()
+
+    def acquire(self) -> None:
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                while self.events and now - self.events[0] >= self.window:
+                    self.events.popleft()
+                if len(self.events) < self.max_calls:
+                    self.events.append(now)
+                    return
+                wait = self.window - (now - self.events[0]) + 0.02
+            time.sleep(max(0.01, wait))
+
+
 class BinanceFutures:
     """Small, dependency-free Binance USDⓈ-M public market-data client."""
+
+    provider = "binance"
+    display_name = "Binance USDⓈ-M Futures"
 
     def __init__(self, base_url: str = "https://fapi.binance.com", timeout: float = 20.0, max_weight: int = 2200):
         self.base_url = base_url.rstrip("/")
@@ -161,6 +186,171 @@ class BinanceFutures:
             return data if isinstance(data, list) else []
         except Exception:
             return []
+
+
+class OKXFutures:
+    """Public OKX USDT linear perpetual adapter with the same market-data surface.
+
+    OKX is the automatic fallback when Binance rejects a cloud runner's region
+    with HTTP 451. OKX candles do not expose taker-buy volume, so that proxy is
+    neutral-filled (50/50) by the adapter; the report marks it as unavailable.
+    """
+
+    provider = "okx"
+    display_name = "OKX USDT SWAP"
+
+    def __init__(self, base_url: str = "https://www.okx.com/api/v5", timeout: float = 20.0, max_calls: int = 18, window: float = 2.0):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.rate = RequestWindowLimiter(max_calls=max_calls, window=window)
+        self._headers = {"User-Agent": "Mozilla/5.0 crypto-radar-cli/1.0", "Accept": "application/json"}
+        self._symbol_to_inst: dict[str, str] = {}
+        self._inst_to_symbol: dict[str, str] = {}
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        url = self.base_url + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        attempts = 0
+        while True:
+            attempts += 1
+            self.rate.acquire()
+            req = urllib.request.Request(url, headers=self._headers)
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                if str(body.get("code", "")) != "0":
+                    raise ExchangeError(f"OKX error {body.get('code')}: {str(body.get('msg', ''))[:200]}")
+                data = body.get("data", [])
+                return data if isinstance(data, list) else []
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", "replace")[:300]
+                except Exception:
+                    pass
+                if exc.code == 429 and attempts <= 4:
+                    time.sleep(min(2.0 * attempts, 10.0))
+                    continue
+                raise ExchangeError(f"HTTP {exc.code} {path}: {body}") from exc
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+                if attempts <= 3:
+                    time.sleep(0.5 * attempts)
+                    continue
+                raise ExchangeError(f"Network error {path}: {exc}") from exc
+
+    def server_time(self) -> int:
+        data = self._get("/public/time")
+        if not data:
+            raise ExchangeError("OKX /public/time returned no data")
+        return int(data[0]["ts"])
+
+    def exchange_info(self) -> dict[str, Any]:
+        rows = self._get("/public/instruments", {"instType": "SWAP"})
+        out: list[dict[str, Any]] = []
+        symbol_to_inst: dict[str, str] = {}
+        inst_to_symbol: dict[str, str] = {}
+        for x in rows:
+            if x.get("settleCcy") != "USDT" or x.get("ctType") != "linear" or x.get("state") != "live":
+                continue
+            inst = x.get("instId", "")
+            suffix = "-USDT-SWAP"
+            if not inst.endswith(suffix):
+                continue
+            base = inst[: -len(suffix)]
+            symbol = base.upper() + "USDT"
+            symbol_to_inst[symbol] = inst
+            inst_to_symbol[inst] = symbol
+            out.append(
+                {
+                    "symbol": symbol,
+                    "baseAsset": base.upper(),
+                    "quoteAsset": "USDT",
+                    "contractType": "PERPETUAL",
+                    "status": "TRADING",
+                    "filters": [{"filterType": "PRICE_FILTER", "tickSize": x.get("tickSz", "0")}],
+                }
+            )
+        self._symbol_to_inst = symbol_to_inst
+        self._inst_to_symbol = inst_to_symbol
+        return {"symbols": out}
+
+    def ticker_24h(self) -> dict[str, dict[str, Any]]:
+        rows = self._get("/market/tickers", {"instType": "SWAP"})
+        out: dict[str, dict[str, Any]] = {}
+        for x in rows:
+            inst = x.get("instId", "")
+            symbol = self._inst_to_symbol.get(inst)
+            if not symbol:
+                continue
+            try:
+                last = float(x.get("last") or 0)
+                open24 = float(x.get("open24h") or 0)
+                vol_base = float(x.get("volCcy24h") or 0)
+                quote_volume = vol_base * last
+                change_pct = (last / open24 - 1.0) * 100.0 if open24 > 0 and last > 0 else 0.0
+            except (TypeError, ValueError):
+                continue
+            out[symbol] = {
+                "symbol": symbol,
+                "lastPrice": str(last),
+                "quoteVolume": str(quote_volume),
+                "priceChangePercent": str(change_pct),
+                "openPrice": str(open24),
+            }
+        return out
+
+    def premium_index(self) -> dict[str, dict[str, Any]]:
+        # Funding is fetched per-instrument on OKX. It is a small scoring
+        # input, so the bulk scanner neutral-fills it instead of issuing
+        # hundreds of extra requests; the report labels it unavailable.
+        return {}
+
+    def klines(self, symbol: str, interval: str, limit: int = 100, end_time: int | None = None) -> list[Candle]:
+        inst = self._symbol_to_inst.get(symbol)
+        if not inst:
+            raise ExchangeError(f"Unknown OKX swap symbol: {symbol}")
+        bar_map = {"4h": "4H", "1h": "1H", "15m": "15m", "5m": "5m"}
+        params: dict[str, Any] = {"instId": inst, "bar": bar_map[interval], "limit": min(300, max(limit + 2, 2))}
+        rows = self._get("/market/candles", params)
+        step_ms = INTERVALS[interval] * 60_000
+        out: list[Candle] = []
+        for x in rows:
+            try:
+                if str(x[8]) != "1":
+                    continue
+                open_time = int(x[0])
+                volume = float(x[6])
+                quote_volume = float(x[7])
+                o, h, l, c = map(float, x[1:5])
+                out.append(
+                    Candle(
+                        open_time=open_time,
+                        open=o,
+                        high=h,
+                        low=l,
+                        close=c,
+                        volume=volume,
+                        close_time=open_time + step_ms - 1,
+                        quote_volume=quote_volume,
+                        trades=0,
+                        taker_buy_base=volume * 0.5,
+                        taker_buy_quote=quote_volume * 0.5,
+                    )
+                )
+            except (ValueError, TypeError, IndexError):
+                continue
+        out.sort(key=lambda c: c.open_time)
+        return out[-limit:]
+
+    def open_interest(self, symbol: str) -> float | None:
+        return None
+
+    def open_interest_history(self, symbol: str, period: str = "5m", limit: int = 12) -> list[dict[str, Any]]:
+        return []
+
+    def long_short_ratio(self, symbol: str, period: str = "5m", limit: int = 6) -> list[dict[str, Any]]:
+        return []
 
 
 def get_perpetual_universe(info: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, float]]:

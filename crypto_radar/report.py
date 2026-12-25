@@ -124,7 +124,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("> 本报告由规则化多周期扫描自动生成，仅用于研究推演与复盘训练，不构成交易建议，不保证收益，不会下单。")
     add("")
     add(f"**扫描时间：** {now_cst} / {now_utc}  ")
-    add("**数据源：** Binance USDⓈ-M 永续公共行情 REST（K线、24h ticker、资金费率）  ")
+    add(f"**数据源：** {meta.get('exchange', 'Binance USDⓈ-M Futures')} 公共行情 REST（K线、24h ticker；资金费率/主动买卖视数据源可用性）  ")
     add(f"**覆盖：** 发现 {meta.get('universe_total', 0)} 个 USDT 永续；本轮分析 {meta.get('analyzed', 0)} 个；"
         f"评优池 {meta.get('eligible', 0)} 个（24h成交额 ≥ {meta.get('min_volume', 0):,.0f} USDT）  ")
     add(f"**K线口径：** 4H / 1H / 15M / 5M 各最多 {meta.get('limit', 100)} 根，仅使用已收盘K线；不引用未来数据。  ")
@@ -171,8 +171,12 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("## 四、量价关系与交易模型评分")
     add("")
     s4, s1, s15, s5 = (a.timeframes[x] for x in ("4h", "1h", "15m", "5m"))
-    add(f"- **成交量：** 1H 最近3根均量 / 前20根均量 = {s1.volume_ratio:.2f}；1H 方向性成交额代理 {s1.signed_volume:+.2f}，"
-        f"主动买入占比代理 {s1.taker_imbalance:+.2f}；资金费率 {a.funding_rate * 100:+.4f}%。")
+    if a.provider == "okx":
+        add(f"- **成交量：** 1H 最近3根均量 / 前20根均量 = {s1.volume_ratio:.2f}；1H 方向性成交额代理 {s1.signed_volume:+.2f}；"
+            "主动买入代理与资金费率 OKX 本轮未接入，按中性0计、不参与加分。")
+    else:
+        add(f"- **成交量：** 1H 最近3根均量 / 前20根均量 = {s1.volume_ratio:.2f}；1H 方向性成交额代理 {s1.signed_volume:+.2f}，"
+            f"主动买入占比代理 {s1.taker_imbalance:+.2f}；资金费率 {a.funding_rate * 100:+.4f}%。")
     add(f"- **成交量（4H）：** 最近3根均量 / 前20根均量 = {s4.volume_ratio:.2f}；4H 近期方向性成交额代理 {s4.signed_volume:+.2f}。")
     above_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_above[:2]) or "暂无"
     below_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_below[:2]) or "暂无"
@@ -181,8 +185,12 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     ob_dn = f"{fmt_price(a.plans[1].entry, tick)}–{fmt_price(a.plans[0].entry, tick)}" if len(a.plans) >= 4 else "暂无"
     add(f"- **OB订单块（近似）：** 上方潜在供给观察区 {ob_up}，下方潜在需求观察区 {ob_dn}；仅由摆动点/裸K近似，不是订单簿确认。")
     add(f"- **裸K结构：** 15M {s15.structure_text}；5M {s5.structure_text}。")
-    add("- **指标覆盖：** MACD、EMA20/50、RSI14、ATR14、成交量、主动买卖代理（CVD代理）与资金费率已计算；"
-        "未纳入订单簿深度、真实清算热力图及完整 OI 历史。公开K线没有逐笔方向标签，CVD 为 taker-buy 代理值。")
+    if a.provider == "okx":
+        add("- **指标覆盖：** MACD、EMA20/50、RSI14、ATR14、成交量与方向性成交额已计算；OKX K线不提供 taker-buy，资金费率本轮未批量拉取，均中性填充。"
+            "未纳入订单簿深度、真实清算热力图及完整 OI 历史。")
+    else:
+        add("- **指标覆盖：** MACD、EMA20/50、RSI14、ATR14、成交量、主动买卖代理（CVD代理）与资金费率已计算；"
+            "未纳入订单簿深度、真实清算热力图及完整 OI 历史。公开K线没有逐笔方向标签，CVD 为 taker-buy 代理值。")
     add("")
     add("| 评分项 | 得分 |")
     add("|---|---:|")

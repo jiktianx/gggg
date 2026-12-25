@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .analysis import analyze_symbol
-from .exchange import BinanceFutures, TIMEFRAMES, fetch_all_frames, get_perpetual_universe
+from .exchange import BinanceFutures, OKXFutures, ExchangeError, TIMEFRAMES, fetch_all_frames, get_perpetual_universe
 from .models import SymbolAnalysis
 from .report import best_order_message, render_markdown
 
@@ -33,8 +33,8 @@ def _default_progress(done: int, total: int, symbol: str) -> None:
         print(f"[fetch] {done}/{total}  {symbol}", file=sys.stderr, flush=True)
 
 
-def run_scan(
-    client: BinanceFutures,
+def _run_scan_client(
+    client: Any,
     *,
     symbols: list[str] | None = None,
     min_volume: float = 5_000_000.0,
@@ -96,6 +96,7 @@ def run_scan(
                 mark_price=float(prem.get("markPrice") or price),
                 min_volume=min_volume,
                 risk_mode=risk_mode,
+                provider=getattr(client, "provider", "binance"),
             )
             results.append(a)
         except Exception as exc:
@@ -116,7 +117,8 @@ def run_scan(
         "generated_at_utc": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "now_utc": now_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
         "now_cst": now_dt.astimezone(cst).strftime("%Y-%m-%d %H:%M:%S UTC+8"),
-        "exchange": "Binance USDⓈ-M Futures",
+        "exchange": getattr(client, "display_name", type(client).__name__),
+        "provider": getattr(client, "provider", "binance"),
         "endpoint": client.base_url,
         "universe_total": len(universe),
         "selected": len(selected),
@@ -145,6 +147,59 @@ def run_scan(
         "note": "Research-only rule-based technical scan. No order execution. Not a win-rate model.",
     }
     return ScanResult(meta=meta, results=results, ranked=ranked, errors=errors)
+
+
+def run_scan(
+    client: Any | None = None,
+    *,
+    exchange: str = "auto",
+    symbols: list[str] | None = None,
+    min_volume: float = 5_000_000.0,
+    limit: int = 100,
+    workers: int = 6,
+    max_symbols: int | None = None,
+    risk_mode: str = "atr",
+    progress: Progress | None = None,
+) -> ScanResult:
+    """Scan using Binance, OKX, or automatic Binance→OKX fallback.
+
+    GitHub-hosted runners are commonly in a region where Binance Futures
+    returns HTTP 451; the same scan is transparently run on OKX's USDT linear
+    perpetual market when `exchange="auto"`.
+    """
+    exchange = (exchange or "auto").lower()
+    if client is not None:
+        candidates: list[Any] = [client]
+    elif exchange == "binance":
+        candidates = [BinanceFutures()]
+    elif exchange == "okx":
+        candidates = [OKXFutures()]
+    elif exchange == "auto":
+        candidates = [BinanceFutures(), OKXFutures()]
+    else:
+        raise ValueError("exchange must be auto, binance or okx")
+    reasons: list[str] = []
+    for c in candidates:
+        provider = getattr(c, "provider", type(c).__name__)
+        try:
+            result = _run_scan_client(
+                c,
+                symbols=symbols,
+                min_volume=min_volume,
+                limit=limit,
+                workers=workers,
+                max_symbols=max_symbols,
+                risk_mode=risk_mode,
+                progress=progress,
+            )
+            if reasons:
+                result.meta["fallback_notes"] = reasons
+            return result
+        except ExchangeError as exc:
+            reasons.append(f"{provider}: {exc}")
+            print(f"[provider] {provider} 不可用：{exc}；尝试下一个行情源。", file=sys.stderr, flush=True)
+            continue
+    raise ExchangeError("所有行情源均不可用；" + " | ".join(reasons))
 
 
 def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:

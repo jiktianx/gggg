@@ -712,6 +712,7 @@ def analyze_symbol(
     mark_price: float = 0.0,
     min_volume: float = 1_000_000.0,
     risk_mode: str = "atr",
+    provider: str = "binance",
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
@@ -798,5 +799,6 @@ def analyze_symbol(
         invalid_plans=invalid,
         scanner_note="基于已收盘K线的规则化扫描；不含订单簿、清算热力图，未使用未来K线。",
         risk_mode=risk_mode,
+        provider=provider,
     )
     return analysis

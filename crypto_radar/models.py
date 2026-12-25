@@ -169,6 +169,7 @@ class SymbolAnalysis:
     invalid_plans: list[str] = field(default_factory=list)
     scanner_note: str = ""
     risk_mode: str = "atr"
+    provider: str = "binance"
 
     def compact_dict(self) -> dict[str, Any]:
         best = self.watch or (self.plans[0] if self.plans else None)

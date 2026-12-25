@@ -2,7 +2,7 @@
 
 **多周期加密货币全市场扫描器｜单点入场｜固定风险点数｜规则化最优观察单**
 
-这是一个只依赖 Python 标准库的命令行研究工具。它从 Binance USDⓈ-M 永续公开行情读取全部活跃的 `USDT` 永续合约，按 4H / 1H / 15M / 5M 做多周期结构分析，给四单参考策略打分，最后输出评分最高的一单。
+这是一个只依赖 Python 标准库的命令行研究工具。它从 Binance USDⓈ-M 永续公开行情读取全部活跃的 `USDT` 永续合约，按 4H / 1H / 15M / 5M 做多周期结构分析，给四单参考策略打分，最后输出评分最高的一单。Binance 在某些云主机/GitHub Actions 地区返回 HTTP 451 时，会自动切换到 OKX USDT 永续行情完成同一轮扫描。
 
 > 仅用于行情研究、扫描排序与复盘训练，不构成交易建议，不保证收益，**不会也不能代替用户下单**。模型评分不是胜率，不是交易信号保证。
 
@@ -92,6 +92,7 @@ crypto-radar watch --interval 15m
 | 参数 | 默认 | 说明 |
 |---|---:|---|
 | `--symbols` | 全市场 | 逗号分隔合约，如 `BTCUSDT,ETHUSDT` |
+| `--exchange` | `auto` | `auto`=优先Binance、遇地区限制/故障切OKX；也可选 `binance`、`okx` 强制单一行情源。GitHub Actions 云主机建议保持 `auto` |
 | `--min-volume` | `5000000` | 评优池的24h USDT成交额下限；底层仍会请求全量后再筛选。设为 `0` 全量参与排名（低流动性币种滑点与插针风险更高） |
 | `--limit` | `100` | 每个周期 K线根数；>100 会提高 Binance 请求权重 |
 | `--workers` | `6` | 并发线程数；有全局限速滑动窗口，不建议超过10 |
@@ -197,12 +198,12 @@ crypto-radar watch --interval 15m --min-volume 5000000
 
 ## 7. 数据与真实性
 
-- 交易所：`https://fapi.binance.com` 公共 USDⓈ-M 永续接口
-- 接口：`/fapi/v1/exchangeInfo`、`/fapi/v1/time`、`/fapi/v1/ticker/24hr`、`/fapi/v1/premiumIndex`、`/fapi/v1/klines`
+- 主数据源：`https://fapi.binance.com` 公共 USDⓈ-M 永续接口。`--exchange auto`（默认）在 Binance 返回 HTTP 451/网络错误时自动切换到 `https://www.okx.com/api/v5` 的 USDT 线性永续（约558个）。
+- Binance 接口：`/fapi/v1/exchangeInfo`、`/fapi/v1/time`、`/fapi/v1/ticker/24hr`、`/fapi/v1/premiumIndex`、`/fapi/v1/klines`。OKX 接口：`/public/instruments`、`/public/time`、`/market/tickers`、`/market/candles`。
 - 仅保留 `close_time < now` 的K线；同一轮的4H/1H/15M/5M都截止到扫描时刻，不使用未来数据
-- 每轮约 517×4≈2068 个K线请求；客户端使用滑动窗口请求权重保护（≤2200/min）并对429/网络错误重试
+- 每轮约 517×4≈2068 个K线请求（OKX约558×4≈2232个）；客户端使用滑动窗口请求权重/速率保护并对429/网络错误重试
 - 不支持做空成本、资金费率累计、盘口深度、链上数据、真实清算数据；公开K线没有逐笔主动买卖标记，CVD/主动买入为 taker-buy 代理
-- Binance API 在部分地区/网络可能不可达；失败合约会写入 `latest.json.meta.errors`，不进入排名
+- Binance API 在部分地区/网络会返回 HTTP 451；`auto` 会改用 OKX。OKX K线不提供 taker-buy、且批量拉取资金费率会增加很多请求，因此 OKX 回退轮这两项按中性0计，报告会明确标注；失败合约会写入 `latest.json.meta.errors`，不进入排名
 
 ## 8. 测试
 
@@ -218,7 +219,7 @@ python -m unittest discover -s tests -v
 crypto-radar/
 ├─ crypto_radar/
 │  ├─ analysis.py    # 指标、结构、支撑压力、四单、评分
-│  ├─ exchange.py    # Binance公共数据客户端、限速
+│  ├─ exchange.py    # Binance/OKX公共数据客户端、限速与自动回退
 │  ├─ scanner.py     # 全市场扫描、结果落盘
 │  ├─ report.py      # 八段式中文报告、最优单摘要
 │  ├─ notify.py      # 可选 Telegram
