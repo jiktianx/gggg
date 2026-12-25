@@ -74,7 +74,7 @@ class StrategyTests(unittest.TestCase):
             self.assertEqual(p.tp1_points, 14.4)
             self.assertGreater(p.stop_distance, 0)
             self.assertGreater(p.tp1_distance, p.stop_distance)
-            self.assertAlmostEqual(p.rr1, 1.2, delta=0.03)
+            self.assertAlmostEqual(p.rr1, 1.2, places=9)
             self.assertLessEqual(p.stop_pct, a.max_loss_pct + 1e-9)
             self.assertFalse(hasattr(p, "tp2"))
             # directional geometry
@@ -96,7 +96,7 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(any(p.risk_cap_applied for p in a.plans))
         for p in a.plans:
             self.assertLessEqual(p.stop_pct, 2.0 + 1e-9)
-            self.assertAlmostEqual(p.rr1, 1.2, delta=0.03)
+            self.assertAlmostEqual(p.rr1, 1.2, places=9)
 
     def test_custom_loss_cap(self):
         frames = synthetic_frames(vol=0.05)
@@ -106,7 +106,7 @@ class StrategyTests(unittest.TestCase):
         )
         for p in a.plans:
             self.assertLessEqual(p.stop_pct, 0.5 + 1e-9)
-            self.assertAlmostEqual(p.rr1, 1.2, delta=0.04)
+            self.assertAlmostEqual(p.rr1, 1.2, places=9)
 
     def test_full_dict_is_json_serializable(self):
         import json

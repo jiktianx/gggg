@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import sys
 from dataclasses import dataclass
@@ -221,6 +222,7 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
     latest_json = out / "latest.json"
     best_json = out / "best_order.json"
     best_txt = out / "best_order.txt"
+    all_plans_csv = out / "all_plans.csv"
     stamp_md = out / f"scan_{stamp}.md"
     stamp_json = out / f"scan_{stamp}.json"
 
@@ -245,11 +247,29 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         (stamp_json, json.dumps(payload, ensure_ascii=False, indent=2)),
     ):
         path.write_text(text, encoding="utf-8")
+    # Every analyzed coin gets all four conditional long/short plans with its
+    # OWN entry, stop, take profit, stop %, RR and risk-cap flag in this table.
+    with all_plans_csv.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow([
+            "symbol", "price", "score", "status", "plan_no", "kind", "side",
+            "entry", "stop", "take_profit", "stop_pct", "risk_reward",
+            "reward_pct", "max_loss_pct", "risk_cap_applied",
+        ])
+        for analysis in result.results:
+            for plan in analysis.plans:
+                writer.writerow([
+                    analysis.symbol, analysis.price, analysis.score_total, analysis.score_status,
+                    plan.order_no, plan.kind, plan.side, plan.entry, plan.stop, plan.tp1,
+                    f"{plan.stop_pct:.4f}", f"{plan.rr1:.4f}", f"{plan.return1_pct:.4f}",
+                    analysis.max_loss_pct, str(plan.risk_cap_applied).lower(),
+                ])
     return {
         "markdown": latest_md,
         "json": latest_json,
         "best_order": best_json,
         "best_order_text": best_txt,
+        "all_plans": all_plans_csv,
         "timestamped_markdown": stamp_md,
         "timestamped_json": stamp_json,
     }

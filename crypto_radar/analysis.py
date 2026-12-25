@@ -411,15 +411,27 @@ def _build_plans(
         entry = level.price
         # Hard risk cap: per-plan price stop distance may never exceed the
         # configured percentage of that plan's own entry price (default 2.00%).
-        # Round DOWN to the tick so the cap is never breached by rounding up.
+        # Work in whole ticks.  For normal risk sizes we take the largest
+        # multiple of 5 ticks that fits both the volatility budget and the
+        # loss cap.  A stop of 5*n ticks then has an EXACT tick-aligned reward
+        # of 6*n ticks: 6n / 5n = 1.20, even after exchange price rounding.
         cap_distance = entry * max_loss_pct / 100.0
         risk_cap_applied = base_stop_distance > cap_distance
-        stop_distance = round_to_tick(min(base_stop_distance, cap_distance), tick, "down")
-        if stop_distance <= 0:
-            stop_distance = tick
-        # Round the reward distance UP to the tick so coarse price steps can
-        # never turn the promised 1:1.2 into a ratio below 1:1.2.
-        tp1_distance = round_to_tick(stop_distance * 1.2, tick, "up")
+        tick_d = Decimal(str(tick))
+        base_ticks = int((Decimal(str(base_stop_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
+        cap_ticks = int((Decimal(str(cap_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
+        allowed_ticks = min(base_ticks, cap_ticks)
+        if allowed_ticks >= 5:
+            risk_ticks = (allowed_ticks // 5) * 5
+            reward_ticks = (risk_ticks // 5) * 6
+        else:
+            # Ultra-coarse tick relative to the price: retain at least one tick
+            # and round reward up. Real USDT perpetuals normally take the
+            # exact 5n -> 6n branch above.
+            risk_ticks = max(1, allowed_ticks)
+            reward_ticks = math.ceil(risk_ticks * 1.2)
+        stop_distance = float(Decimal(risk_ticks) * tick_d)
+        tp1_distance = float(Decimal(reward_ticks) * tick_d)
         if side == "long":
             stop = round_to_tick(entry - stop_distance, tick)
             tp1 = round_to_tick(entry + tp1_distance, tick)
