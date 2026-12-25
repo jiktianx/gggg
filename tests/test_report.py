@@ -40,6 +40,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("保证金止损必须落在 120%–200% 区间", md)
         self.assertIn("价格止损幅度 0.60%–1.00%", md)
         self.assertIn("盈亏比要求1:1.5以上", md)
+        self.assertIn("账户本金 **10,000.00 USDT**", md)
+        self.assertIn("单次开仓保证金 **100.00 USDT**", md)
+        self.assertIn("固定本金与单次保证金仓位管理", md)
+        self.assertIn("名义仓位 = 保证金 × 该币EasiCoin最大杠杆", md)
+        self.assertIn("止损预计亏损", md)
         self.assertNotIn("第二止盈", md)
         self.assertNotIn("1:1.2", md)
 

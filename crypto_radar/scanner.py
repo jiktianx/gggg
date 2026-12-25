@@ -49,6 +49,8 @@ def _run_scan_client(
     leverage_source: str = "EasiCoin",
     min_loss_pct: float = 120.0,
     max_loss_pct: float = 200.0,
+    account_equity_usdt: float = 10_000.0,
+    margin_per_trade_usdt: float = 100.0,
     progress: Progress | None = None,
 ) -> ScanResult:
     progress = progress or _default_progress
@@ -119,6 +121,8 @@ def _run_scan_client(
                 leverage_source=leverage_source,
                 min_loss_pct=min_loss_pct,
                 max_loss_pct=max_loss_pct,
+                account_equity_usdt=account_equity_usdt,
+                margin_per_trade_usdt=margin_per_trade_usdt,
             )
             results.append(a)
         except Exception as exc:
@@ -172,6 +176,14 @@ def _run_scan_client(
             "max_price_stop_pct": "max_loss_pct / symbol leverage",
             "take_profit_rr_min": 1.5,
         },
+        "position_policy": {
+            "account_equity_usdt": account_equity_usdt,
+            "margin_per_trade_usdt": margin_per_trade_usdt,
+            "margin_pct_of_equity": margin_per_trade_usdt / account_equity_usdt * 100.0,
+            "notional_formula": "margin_per_trade_usdt * symbol leverage",
+            "loss_formula": "margin_per_trade_usdt * margin_loss_pct / 100",
+            "note": "100 USDT is margin, not notional. Each order's own leverage comes from EasiCoin; four plans are alternatives, not simultaneous orders.",
+        },
         "point_mode": {
             "atr": "Stop baseline = ATR14(5m); price stop is clamped so margin loss is in the symbol's band; reward = at least 1.5 * actual stop distance",
             "percent": "Stop baseline = entry price * 0.53%; clamped into the symbol's margin band; reward >= 1.5 * actual stop distance",
@@ -197,6 +209,8 @@ def run_scan(
     leverage: float | None = None,
     min_loss_pct: float = 120.0,
     max_loss_pct: float = 200.0,
+    account_equity_usdt: float = 10_000.0,
+    margin_per_trade_usdt: float = 100.0,
     progress: Progress | None = None,
 ) -> ScanResult:
     """Scan using Binance, OKX, or automatic Binance→OKX fallback.
@@ -241,6 +255,8 @@ def run_scan(
                 leverage_source=leverage_source,
                 min_loss_pct=min_loss_pct,
                 max_loss_pct=max_loss_pct,
+                account_equity_usdt=account_equity_usdt,
+                margin_per_trade_usdt=margin_per_trade_usdt,
                 progress=progress,
             )
             if reasons:
@@ -312,9 +328,12 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
             "reward_pct", "leverage", "leverage_source", "margin_loss_pct", "margin_gain_pct",
             "min_loss_pct_margin", "max_loss_pct_margin", "min_price_stop_pct",
             "max_price_stop_pct", "risk_floor_applied", "risk_cap_applied",
+            "account_equity_usdt", "margin_per_trade_usdt", "notional_usdt", "quantity",
+            "stop_loss_usdt", "take_profit_usdt", "account_loss_pct", "account_gain_pct",
         ])
         for analysis in result.results:
             for plan in analysis.plans:
+                position = analysis.position_for(plan)
                 writer.writerow([
                     analysis.symbol, analysis.price, analysis.score_total, analysis.score_status,
                     plan.order_no, plan.kind, plan.side, plan.entry, plan.stop, plan.tp1,
@@ -325,6 +344,10 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
                     analysis.min_loss_pct, analysis.max_loss_pct, analysis.min_price_stop_pct,
                     analysis.max_price_stop_pct, str(plan.risk_floor_applied).lower(),
                     str(plan.risk_cap_applied).lower(),
+                    position["account_equity_usdt"], position["margin_per_trade_usdt"],
+                    position["notional_usdt"], position["quantity"], position["stop_loss_usdt"],
+                    position["take_profit_usdt"], position["account_loss_pct"],
+                    position["account_gain_pct"],
                 ])
     return {
         "markdown": latest_md,

@@ -60,6 +60,9 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
                    help="单笔保证金止损下限百分比（默认120，即120%%）；价格下限 = 该值 ÷ 该币EasiCoin杠杆")
     p.add_argument("--max-loss-pct", type=_positive_float, default=200.0,
                    help="单笔保证金止损上限百分比（默认200，即200%%）；价格上限 = 该值 ÷ 该币EasiCoin杠杆")
+    p.add_argument("--account-equity-usdt", type=_positive_float, default=10_000.0, help="账户本金/USDT（默认10,000）")
+    p.add_argument("--margin-per-trade-usdt", type=_positive_float, default=100.0,
+                   help="单次开仓的保证金/USDT（默认100；名义仓位=100×该币EasiCoin杠杆）")
     p.add_argument("--output-dir", default="reports", help="报告输出目录（默认./reports）")
     p.add_argument("--notify", choices=["none", "telegram"], default="none", help="可选通知渠道；telegram需设置环境变量")
     p.add_argument("--alert-min-score", type=int, default=60, help="watch/notify模式下达到该分数才推送（默认60）")
@@ -90,6 +93,9 @@ def _scan_once(args: argparse.Namespace) -> int:
     if args.min_loss_pct > args.max_loss_pct:
         print("扫描失败：--min-loss-pct 不能大于 --max-loss-pct。", file=sys.stderr)
         return 1
+    if args.margin_per_trade_usdt > args.account_equity_usdt:
+        print("扫描失败：单次保证金不能大于账户本金。", file=sys.stderr)
+        return 1
     try:
         result = run_scan(
             exchange=args.exchange,
@@ -102,6 +108,8 @@ def _scan_once(args: argparse.Namespace) -> int:
             leverage=args.leverage,
             min_loss_pct=args.min_loss_pct,
             max_loss_pct=args.max_loss_pct,
+            account_equity_usdt=args.account_equity_usdt,
+            margin_per_trade_usdt=args.margin_per_trade_usdt,
         )
     except (ExchangeError, ValueError) as exc:
         print(f"扫描失败：{exc}", file=sys.stderr)

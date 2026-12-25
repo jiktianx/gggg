@@ -128,6 +128,8 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add(f"**覆盖：** 发现 {meta.get('universe_total', 0)} 个 USDT 永续；本轮分析 {meta.get('analyzed', 0)} 个；"
         f"评优池 {meta.get('eligible', 0)} 个（24h成交额 ≥ {meta.get('min_volume', 0):,.0f} USDT）  ")
     add(f"**杠杆口径：** EasiCoin该合约单仓最大杠杆 **{a.leverage:.0f}倍**（逐币读取，来源：{a.leverage_source}）；非统一杠杆。  ")
+    add(f"**仓位口径：** 账户本金 **{a.account_equity_usdt:,.2f} USDT**；单次开仓保证金 **{a.margin_per_trade_usdt:,.2f} USDT**"
+        f"（占本金 {a.margin_per_trade_usdt / a.account_equity_usdt * 100:.2f}%）；名义仓位 = 保证金 × 该币EasiCoin杠杆 = **{a.notional_per_trade_usdt:,.2f} USDT**。  ")
     add(f"**K线口径：** 4H / 1H / 15M / 5M 各最多 {meta.get('limit', 100)} 根，仅使用已收盘K线；不引用未来数据。  ")
     add("**评分定位：** 本报告是技术面自动排序，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
     add("")
@@ -230,6 +232,10 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
             adjust_note = f"，基准风险过小，已按{a.min_loss_pct:.0f}%保证金下限设置"
         add(f"**预设止损：** {fmt_price(plan.stop, tick)}（价格距离 {fmt_price(plan.stop_distance, tick)}，价格止损幅度 {plan.stop_pct:.2f}%，{a.leverage:.0f}倍杠杆下保证金预计亏损 {plan.stop_pct * a.leverage:.2f}%{adjust_note}）  ")
         add(f"**止盈目标：** {fmt_price(plan.tp1, tick)}（价格距离 {fmt_price(plan.tp1_distance, tick)}，价格收益率 {plan.return1_pct:.2f}%，保证金预计收益率 {plan.return1_pct * a.leverage:.2f}%，盈亏比 1:{plan.rr1:.2f}）")
+        position = a.position_for(plan)
+        add(f"**仓位管理：** 单次保证金 {position['margin_per_trade_usdt']:,.2f} USDT → 名义仓位 {position['notional_usdt']:,.2f} USDT（约 {position['quantity']:,.6f} {a.base}）；"
+            f"止损预计亏损 {position['stop_loss_usdt']:,.2f} USDT（账户 {position['account_loss_pct']:.2f}%）；"
+            f"止盈预计盈利 {position['take_profit_usdt']:,.2f} USDT（账户 {position['account_gain_pct']:.2f}%）")
         add("")
         add(f"**入场逻辑：** {plan.thesis}  ")
         add(f"**触发条件：** {plan.trigger}")
@@ -247,6 +253,18 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("")
     add(f"以上保证金盈亏 = 价格变动幅度 × EasiCoin该币最大杠杆 {a.leverage:.0f}倍，**未计手续费、滑点及资金费率**；止盈止损均基于单点参考价，不是成交保证。"
         "高杠杆下交易所的实际强平价可能早于止损价，开仓前必须核对逐仓/全仓、维持保证金与强平引擎。")
+    add("")
+    add("### 固定本金与单次保证金仓位管理")
+    add("")
+    add(f"账户本金 **{a.account_equity_usdt:,.2f} USDT**；单次开仓保证金 **{a.margin_per_trade_usdt:,.2f} USDT**（占本金 {a.margin_per_trade_usdt / a.account_equity_usdt * 100:.2f}%）。"
+        "**名义仓位 = 保证金 × 该币EasiCoin最大杠杆；数量 ≈ 名义仓位 ÷ 单点入场价。** 四单是备选情景，不是同时下单；不要重复押同一风险。")
+    add("")
+    add("| 策略 | 杠杆 | 单次保证金USDT | 名义仓位USDT | 数量（币） | 止损亏损USDT | 占账户 | 止盈盈利USDT | 占账户 |")
+    add("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for plan in a.plans:
+        pos = a.position_for(plan)
+        add(f"| {plan.kind} | {a.leverage:.0f}倍 | {pos['margin_per_trade_usdt']:,.2f} | {pos['notional_usdt']:,.2f} | {pos['quantity']:,.6f} | "
+            f"{pos['stop_loss_usdt']:,.2f} | {pos['account_loss_pct']:.2f}% | {pos['take_profit_usdt']:,.2f} | {pos['account_gain_pct']:.2f}% |")
     add("")
     add("## 六、行情走势推演图")
     add("")
@@ -271,12 +289,18 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("|---|---:|")
     add(f"| 方向 | {_side_cn(best.side)} |")
     add(f"| 使用杠杆 | EasiCoin该币单仓最大 {a.leverage:.0f}倍 |")
+    add(f"| 账户本金 | {a.account_equity_usdt:,.2f} USDT |")
+    add(f"| 单次开仓保证金 | {a.margin_per_trade_usdt:,.2f} USDT（本金的 {a.margin_per_trade_usdt / a.account_equity_usdt * 100:.2f}%） |")
+    add(f"| 名义仓位 | {a.notional_per_trade_usdt:,.2f} USDT（约 {a.notional_per_trade_usdt / best.entry:,.6f} {a.base}） |")
     add(f"| 参考入场 | {fmt_price(best.entry, tick)} |")
     add(f"| 预设止损 | {fmt_price(best.stop, tick)} |")
     add(f"| 止盈目标 | {fmt_price(best.tp1, tick)} |")
     add(f"| 价格止损幅度 | {best.stop_pct:.2f}%（允许 {a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%） |")
     add(f"| 保证金预计亏损 | {best.stop_pct * a.leverage:.2f}%（要求 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}%） |")
     add(f"| 保证金预计收益 | {best.return1_pct * a.leverage:.2f}% |")
+    pos = a.position_for(best)
+    add(f"| 止损预计亏损 | {pos['stop_loss_usdt']:,.2f} USDT（账户 -{pos['account_loss_pct']:.2f}%） |")
+    add(f"| 止盈预计盈利 | {pos['take_profit_usdt']:,.2f} USDT（账户 +{pos['account_gain_pct']:.2f}%） |")
     add(f"| 盈亏比 | 1:{best.rr1:.2f}（要求≥1:1.50） |")
     add(f"| 模型评分 | {a.score_total}/100 · {a.score_status} |")
     add(f"| 单点性质 | {best.priority} |")
@@ -326,6 +350,8 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
         f"EasiCoin该币单仓最大杠杆 {a.leverage:.0f}倍：止损对应保证金约-{p.stop_pct * a.leverage:.2f}%，止盈约+{p.return1_pct * a.leverage:.2f}%\n"
         f"保证金止损区间 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}%（价格止损{a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%）；"
         f"盈亏比 1:{p.rr1:.2f}（要求≥1:1.50）；未计手续费、资金费率和滑点\n"
+        f"仓位：本金 {a.account_equity_usdt:,.0f} USDT｜单次保证金 {a.margin_per_trade_usdt:,.0f} USDT｜{a.leverage:.0f}倍名义仓位 {a.notional_per_trade_usdt:,.2f} USDT（约 {a.notional_per_trade_usdt / p.entry:,.6f} {a.base}）\n"
+        f"止损预计亏损 {a.position_for(p)['stop_loss_usdt']:,.2f} USDT（账户 -{a.position_for(p)['account_loss_pct']:.2f}%）；止盈预计盈利 {a.position_for(p)['take_profit_usdt']:,.2f} USDT（账户 +{a.position_for(p)['account_gain_pct']:.2f}%）\n"
         f"触发条件：{p.trigger}\n"
         f"失效条件：{a.invalidation_text}\n"
         f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"

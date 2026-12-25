@@ -656,7 +656,8 @@ def _primary_direction(states: dict[str, TimeframeState], best: Plan) -> str:
 
 def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int,
                 leverage: float = 200.0, min_loss_pct: float = 120.0, max_loss_pct: float = 200.0,
-                min_price_stop_pct: float = 0.6, max_price_stop_pct: float = 1.0) -> list[tuple[str, str]]:
+                min_price_stop_pct: float = 0.6, max_price_stop_pct: float = 1.0,
+                account_equity_usdt: float = 10_000.0, margin_per_trade_usdt: float = 100.0) -> list[tuple[str, str]]:
     s4, s1, s15 = states["4h"], states["1h"], states["15m"]
     short = best.side == "short"
     if s4.bias <= -0.25:
@@ -669,7 +670,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         bull = f"小周期仍有反弹空间，上方先看 {fmt_price(best.entry, tick)} 附近压力"
         bear = f"关注 {fmt_price(best.entry, tick)} 附近诱多反转与冲高回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追空，等待 {best.kind} 触发"
-        risk = f"EasiCoin最大{leverage:.0f}x，保证金止损区间{min_loss_pct:.0f}%-{max_loss_pct:.0f}%（价格止损{min_price_stop_pct:.2f}%-{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}（要求≥1.5），触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"EasiCoin最大{leverage:.0f}x，保证金止损区间{min_loss_pct:.0f}%-{max_loss_pct:.0f}%（价格止损{min_price_stop_pct:.2f}%-{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}（要求≥1.5）；本金{account_equity_usdt:.0f}U，每单保证金{margin_per_trade_usdt:.0f}U，触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     else:
         bull = f"关注 {fmt_price(best.entry, tick)} 附近承接与止跌反转结构"
@@ -678,7 +679,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         else:
             bear = f"大周期仍有压制，反弹至 {fmt_price(best.entry, tick)} 附近需防再次回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追多，等待 {best.kind} 触发"
-        risk = f"EasiCoin最大{leverage:.0f}x，保证金止损区间{min_loss_pct:.0f}%-{max_loss_pct:.0f}%（价格止损{min_price_stop_pct:.2f}%-{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}（要求≥1.5），触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"EasiCoin最大{leverage:.0f}x，保证金止损区间{min_loss_pct:.0f}%-{max_loss_pct:.0f}%（价格止损{min_price_stop_pct:.2f}%-{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}（要求≥1.5）；本金{account_equity_usdt:.0f}U，每单保证金{margin_per_trade_usdt:.0f}U，触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     return [
         ("TA技术分析师", ta),
@@ -739,11 +740,15 @@ def analyze_symbol(
     leverage_source: str = "manual",
     min_loss_pct: float = 120.0,
     max_loss_pct: float = 200.0,
+    account_equity_usdt: float = 10_000.0,
+    margin_per_trade_usdt: float = 100.0,
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
     if leverage <= 0 or min_loss_pct <= 0 or max_loss_pct <= 0 or min_loss_pct > max_loss_pct:
         raise ValueError("leverage and loss-percent band must be positive, with min <= max")
+    if account_equity_usdt <= 0 or margin_per_trade_usdt <= 0:
+        raise ValueError("account_equity_usdt and margin_per_trade_usdt must be positive")
     min_price_stop_pct = min_loss_pct / leverage
     max_price_stop_pct = max_loss_pct / leverage
     states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
@@ -785,7 +790,7 @@ def analyze_symbol(
     operation = f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
     # Put strongest/most relevant resistance in the high-timeframe label.
-    roles = _role_table(states, best, price, tick, total, leverage, min_loss_pct, max_loss_pct, min_price_stop_pct, max_price_stop_pct)
+    roles = _role_table(states, best, price, tick, total, leverage, min_loss_pct, max_loss_pct, min_price_stop_pct, max_price_stop_pct, account_equity_usdt, margin_per_trade_usdt)
 
     # Narrative sentence, deliberately constrained to measurements.
     if states["4h"].bias < -0.2 and states["1h"].bias > 0.05:
@@ -838,5 +843,7 @@ def analyze_symbol(
         leverage_source=leverage_source,
         min_loss_pct=min_loss_pct,
         max_loss_pct=max_loss_pct,
+        account_equity_usdt=account_equity_usdt,
+        margin_per_trade_usdt=margin_per_trade_usdt,
     )
     return analysis

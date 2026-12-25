@@ -72,6 +72,8 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(a.leverage, 200.0)
         self.assertEqual(a.min_loss_pct, 120.0)
         self.assertEqual(a.max_loss_pct, 200.0)
+        self.assertEqual(a.account_equity_usdt, 10_000.0)
+        self.assertEqual(a.margin_per_trade_usdt, 100.0)
         self.assertAlmostEqual(a.min_price_stop_pct, 0.6)
         self.assertAlmostEqual(a.max_price_stop_pct, 1.0)
         for p in a.plans:
@@ -93,6 +95,14 @@ class StrategyTests(unittest.TestCase):
                 self.assertLess(p.tp1, p.entry)
         self.assertEqual(a.score_total, sum(a.score_parts.values()))
         self.assertTrue(0 <= a.score_total <= 100)
+        pos = a.position_for(a.watch)
+        self.assertEqual(pos["margin_per_trade_usdt"], 100.0)
+        self.assertEqual(pos["notional_usdt"], 20_000.0)
+        self.assertGreater(pos["quantity"], 0)
+        self.assertLess(pos["stop_loss_usdt"], 200.0 + 0.01)
+        self.assertGreaterEqual(pos["stop_loss_usdt"], 120.0 - 0.01)
+        self.assertAlmostEqual(pos["take_profit_usdt"], pos["stop_loss_usdt"] * 1.5, delta=0.02)
+        self.assertAlmostEqual(pos["account_loss_pct"], pos["stop_loss_usdt"] / 100.0, delta=0.001)
 
     def test_max_loss_cap_compresses_volatile_coin(self):
         frames = synthetic_frames(vol=0.25)

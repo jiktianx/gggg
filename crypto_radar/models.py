@@ -169,6 +169,8 @@ class SymbolAnalysis:
     leverage_source: str = "manual"
     min_loss_pct: float = 120.0  # percent of margin
     max_loss_pct: float = 200.0  # percent of margin, not percent of price
+    account_equity_usdt: float = 10_000.0
+    margin_per_trade_usdt: float = 100.0
 
     @property
     def max_price_stop_pct(self) -> float:
@@ -179,6 +181,29 @@ class SymbolAnalysis:
     def min_price_stop_pct(self) -> float:
         """Minimum adverse PRICE move implied by the margin loss floor."""
         return self.min_loss_pct / self.leverage if self.leverage > 0 else 0.0
+
+    @property
+    def notional_per_trade_usdt(self) -> float:
+        return self.margin_per_trade_usdt * self.leverage
+
+    def position_for(self, plan: Plan) -> dict[str, float]:
+        """Fixed-margin position sizing and P&L for one conditional plan."""
+        margin = self.margin_per_trade_usdt
+        notional = self.notional_per_trade_usdt
+        loss_usdt = margin * plan.stop_pct * self.leverage / 100.0
+        gain_usdt = margin * plan.return1_pct * self.leverage / 100.0
+        return {
+            "account_equity_usdt": self.account_equity_usdt,
+            "margin_per_trade_usdt": margin,
+            "margin_pct_of_equity": round(margin / self.account_equity_usdt * 100.0, 4) if self.account_equity_usdt > 0 else 0.0,
+            "leverage": self.leverage,
+            "notional_usdt": round(notional, 2),
+            "quantity": round(notional / plan.entry, 8) if plan.entry > 0 else 0.0,
+            "stop_loss_usdt": round(loss_usdt, 2),
+            "take_profit_usdt": round(gain_usdt, 2),
+            "account_loss_pct": round(loss_usdt / self.account_equity_usdt * 100.0, 4) if self.account_equity_usdt > 0 else 0.0,
+            "account_gain_pct": round(gain_usdt / self.account_equity_usdt * 100.0, 4) if self.account_equity_usdt > 0 else 0.0,
+        }
 
     def compact_dict(self) -> dict[str, Any]:
         best = self.watch or (self.plans[0] if self.plans else None)
@@ -200,11 +225,19 @@ class SymbolAnalysis:
             "max_loss_pct": self.max_loss_pct,
             "min_price_stop_pct": self.min_price_stop_pct,
             "max_price_stop_pct": self.max_price_stop_pct,
+            "account_equity_usdt": self.account_equity_usdt,
+            "margin_per_trade_usdt": self.margin_per_trade_usdt,
+            "position_management": self.position_for(best) if best else None,
         }
 
     def full_dict(self) -> dict[str, Any]:
         out = self.compact_dict()
         best = self.watch or (self.plans[0] if self.plans else None)
+        plan_dicts: list[dict[str, Any]] = []
+        for plan in self.plans:
+            item = plan.as_dict()
+            item.update(self.position_for(plan))
+            plan_dicts.append(item)
         out.update(
             {
                 "mark_price": self.mark_price,
@@ -226,7 +259,7 @@ class SymbolAnalysis:
                     }
                     for x in self.levels_below
                 ],
-                "plans": [p.as_dict() for p in self.plans],
+                "plans": plan_dicts,
                 "timeframes": {
                     tf: {
                         "label": s.label,
