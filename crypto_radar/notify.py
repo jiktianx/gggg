@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 
 
@@ -22,6 +23,13 @@ def send_telegram(text: str, timeout: float = 20.0) -> bool:
         headers={"Content-Type": "application/json", "User-Agent": "crypto-radar-cli/1.0"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
-        return bool(body.get("ok"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return bool(body.get("ok"))
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode("utf-8", "replace")).get("description", "")
+        except Exception:
+            detail = ""
+        raise RuntimeError(f"Telegram HTTP {exc.code}: {detail[:200]}") from None
