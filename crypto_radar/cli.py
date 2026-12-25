@@ -72,7 +72,7 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crypto-radar",
-        description="多周期加密货币全市场扫描器：单点入场、12/20/25标准点风控、规则化评分与最优观察单。仅研究，不下单。",
+        description="多周期加密货币全市场扫描器：EasiCoin逐币杠杆、保证金止损区间、≥1:1.5盈亏比、七项技术权重、固定保证金仓位管理。仅研究，不下单。",
     )
     parser.add_argument("--version", action="version", version=f"crypto-radar {__version__}")
     sub = parser.add_subparsers(dest="command")

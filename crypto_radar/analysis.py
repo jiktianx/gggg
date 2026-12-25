@@ -629,8 +629,8 @@ def _nearest_zone_score(zones: list[dict[str, Any]], direction: str, entry: floa
             dist = 0.0
         else:
             dist = min(abs(entry - z["low"]), abs(entry - z["high"]))
-        proximity = clamp(1.0 - dist / max(0.85 * atr5, 1e-12))
-        recency = clamp(1.0 - z["age"] / 42.0)
+        proximity = clamp(1.0 - dist / max(0.85 * atr5, 1e-12), 0.0, 1.0)
+        recency = clamp(1.0 - z["age"] / 42.0, 0.0, 1.0)
         score = 0.75 * proximity + 0.25 * recency
         if score > best_score:
             best_score, best_zone = score, z
@@ -642,7 +642,7 @@ def _historical_wick_score(plan: Plan, states: dict[str, TimeframeState], atr5: 
     level = plan.level
     if level is None:
         return 0.0, {"level_weight": 0.0, "touches": 0, "wick_touches": 0}
-    hist = clamp(0.60 * min(1.0, level.weight / 8.0) + 0.40 * min(1.0, level.touches / 8.0))
+    hist = clamp(0.60 * min(1.0, level.weight / 8.0) + 0.40 * min(1.0, level.touches / 8.0), 0.0, 1.0)
     wick_count = 0
     tol = max(atr5 * 0.18, plan.entry * 0.0005)
     for tf in ("15m", "5m"):
@@ -656,8 +656,8 @@ def _historical_wick_score(plan: Plan, states: dict[str, TimeframeState], atr5: 
                 wick_count += 1
             elif plan.side == "short" and upper_wick / rng >= 0.32:
                 wick_count += 1
-    wick = clamp(wick_count / 4.0)
-    return clamp(0.65 * hist + 0.35 * wick), {
+    wick = clamp(wick_count / 4.0, 0.0, 1.0)
+    return clamp(0.65 * hist + 0.35 * wick, 0.0, 1.0), {
         "level_weight": round(level.weight, 2), "touches": level.touches,
         "wick_touches": wick_count, "historical_score": round(hist, 3),
     }
@@ -674,14 +674,14 @@ def _liquidity_flow_score(plan: Plan, states: dict[str, TimeframeState], atr5: f
         if rng <= 0:
             continue
         if sign > 0 and bar.low < level_price < bar.close:
-            depth = clamp((level_price - bar.low) / max(atr5, 1e-12))
-            close_loc = clamp((bar.close - bar.low) / rng)
-            recency = clamp(1.0 - (len(bars[-30:]) - 1 - idx) / 30.0)
+            depth = clamp((level_price - bar.low) / max(atr5, 1e-12), 0.0, 1.0)
+            close_loc = clamp((bar.close - bar.low) / rng, 0.0, 1.0)
+            recency = clamp(1.0 - (len(bars[-30:]) - 1 - idx) / 30.0, 0.0, 1.0)
             sweep_best = max(sweep_best, (0.55 * depth + 0.45 * close_loc) * (0.55 + 0.45 * recency))
         elif sign < 0 and bar.high > level_price > bar.close:
-            depth = clamp((bar.high - level_price) / max(atr5, 1e-12))
-            close_loc = clamp((bar.high - bar.close) / rng)
-            recency = clamp(1.0 - (len(bars[-30:]) - 1 - idx) / 30.0)
+            depth = clamp((bar.high - level_price) / max(atr5, 1e-12), 0.0, 1.0)
+            close_loc = clamp((bar.high - bar.close) / rng, 0.0, 1.0)
+            recency = clamp(1.0 - (len(bars[-30:]) - 1 - idx) / 30.0, 0.0, 1.0)
             sweep_best = max(sweep_best, (0.55 * depth + 0.45 * close_loc) * (0.55 + 0.45 * recency))
     funding = flow.get("funding_rate")
     cvd = flow.get("cvd_proxy")
@@ -689,11 +689,11 @@ def _liquidity_flow_score(plan: Plan, states: dict[str, TimeframeState], atr5: f
     if cvd is None:
         cvd_align = 0.5
     else:
-        cvd_align = clamp((1.0 + sign * cvd) / 2.0)
+        cvd_align = clamp((1.0 + sign * cvd) / 2.0, 0.0, 1.0)
     if funding is None:
         funding_align = 0.5
     else:
-        funding_align = clamp((1.0 - sign * funding / 0.0005) / 2.0)
+        funding_align = clamp((1.0 - sign * funding / 0.0005) / 2.0, 0.0, 1.0)
     price_chg = 0.0
     if len(bars) >= 13 and bars[-13].close > 0:
         price_chg = (bars[-1].close / bars[-13].close - 1.0) * 100.0
@@ -707,8 +707,8 @@ def _liquidity_flow_score(plan: Plan, states: dict[str, TimeframeState], atr5: f
             oi_align = 0.60 if directional_price > 0.05 else 0.20 if directional_price < -0.05 else 0.5
         else:
             oi_align = 0.5
-    flow_raw = clamp(0.50 * cvd_align + 0.25 * funding_align + 0.25 * oi_align)
-    raw = clamp(0.60 * sweep_best + 0.40 * flow_raw)
+    flow_raw = clamp(0.50 * cvd_align + 0.25 * funding_align + 0.25 * oi_align, 0.0, 1.0)
+    raw = clamp(0.60 * sweep_best + 0.40 * flow_raw, 0.0, 1.0)
     return raw, {
         "sweep_score": round(sweep_best, 3), "cvd_alignment": round(cvd_align, 3),
         "funding_alignment": round(funding_align, 3), "oi_alignment": round(oi_align, 3),
@@ -727,7 +727,7 @@ def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float)
             dow_signal = 1
         elif not hh and not hl:
             dow_signal = -1
-    dow_align = clamp(0.5 + 0.5 * sign * dow_signal)
+    dow_align = clamp(0.5 + 0.5 * sign * dow_signal, 0.0, 1.0)
     bars = s5.bars[-10:]
     bulls: list[str] = []
     bears: list[str] = []
@@ -752,8 +752,8 @@ def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float)
     if len(s5.swing_highs) >= 2 and s5.swing_highs[-1].price > s5.swing_highs[-2].price and s5.close < s5.swing_highs[-2].price:
         bears.append("2B顶")
     relevant = bulls if sign > 0 else bears
-    pattern_raw = clamp(min(1.0, 0.55 + 0.15 * len(set(relevant))) if relevant else 0.20)
-    raw = clamp(0.45 * dow_align + 0.55 * pattern_raw)
+    pattern_raw = clamp(min(1.0, 0.55 + 0.15 * len(set(relevant))) if relevant else 0.20, 0.0, 1.0)
+    raw = clamp(0.45 * dow_align + 0.55 * pattern_raw, 0.0, 1.0)
     return raw, {
         "dow_signal": "higher-high/higher-low" if dow_signal > 0 else "lower-high/lower-low" if dow_signal < 0 else "range/mixed",
         "dow_alignment": round(dow_align, 3), "patterns": sorted(set(relevant)),
@@ -771,12 +771,12 @@ def score_plan(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, di
     obs = _find_order_blocks(states)
     hist_raw, hist_ev = _historical_wick_score(plan, states, atr5)
     liq_raw, liq_ev = _liquidity_flow_score(plan, states, atr5, flow)
-    trend_raw = clamp((1.0 + sign * (0.60 * s4.bias + 0.40 * s1.bias)) / 2.0)
+    trend_raw = clamp((1.0 + sign * (0.60 * s4.bias + 0.40 * s1.bias)) / 2.0, 0.0, 1.0)
     fvg_raw, fvg_zone = _nearest_zone_score(fvgs, plan.side, plan.entry, atr5)
     ob_raw, ob_zone = _nearest_zone_score(obs, plan.side, plan.entry, atr5)
-    ict_raw = clamp(0.55 * fvg_raw + 0.45 * ob_raw)
+    ict_raw = clamp(0.55 * fvg_raw + 0.45 * ob_raw, 0.0, 1.0)
     signed_flow = 0.60 * s1.signed_volume + 0.40 * s5.signed_volume
-    volume_align = clamp((1.0 + sign * signed_flow) / 2.0)
+    volume_align = clamp((1.0 + sign * signed_flow) / 2.0, 0.0, 1.0)
     if sign * s4.bias > 0.15:
         rsi_fav = clamp(sign * (s15.rsi - 50.0) / 20.0)
         macd_level = clamp(sign * s15.macd_hist / max(atr5 * 0.25, 1e-12))
@@ -786,15 +786,15 @@ def score_plan(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, di
         rsi_fav = clamp(sign * (s15.rsi - 50.0) / 20.0) if sign < 0 else clamp((50.0 - s15.rsi) / 20.0)
         hist_turn = clamp(sign * s15.macd_hist_slope / max(atr5 * 0.18, 1e-12))
         momentum_raw = 0.55 * rsi_fav + 0.45 * hist_turn
-    momentum_align = clamp((1.0 + momentum_raw) / 2.0)
-    vm_raw = clamp(0.45 * volume_align + 0.55 * momentum_align)
+    momentum_align = clamp((1.0 + momentum_raw) / 2.0, 0.0, 1.0)
+    vm_raw = clamp(0.45 * volume_align + 0.55 * momentum_align, 0.0, 1.0)
     dow_raw, dow_ev = _dow_kline_score(plan, states, atr5)
     leg = fibs.get("down" if sign < 0 else "up")
     fib_raw = 0.0
     if leg:
         levels = list(leg["levels"].values())[:4]
         dist = min(abs(plan.entry - p) for p in levels)
-        fib_raw = clamp(1.0 - dist / max(0.45 * atr5, 1e-12))
+        fib_raw = clamp(1.0 - dist / max(0.45 * atr5, 1e-12), 0.0, 1.0)
     parts = {
         "历史转折点与针头位置": round(25.0 * hist_raw),
         "流动性清扫与诱多诱空": round(20.0 * liq_raw),
