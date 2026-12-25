@@ -127,6 +127,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add(f"**数据源：** {meta.get('exchange', 'Binance USDⓈ-M Futures')} 公共行情 REST（K线、24h ticker；资金费率/主动买卖视数据源可用性）  ")
     add(f"**覆盖：** 发现 {meta.get('universe_total', 0)} 个 USDT 永续；本轮分析 {meta.get('analyzed', 0)} 个；"
         f"评优池 {meta.get('eligible', 0)} 个（24h成交额 ≥ {meta.get('min_volume', 0):,.0f} USDT）  ")
+    add(f"**杠杆口径：** EasiCoin该合约单仓最大杠杆 **{a.leverage:.0f}倍**（逐币读取，来源：{a.leverage_source}）；非统一杠杆。  ")
     add(f"**K线口径：** 4H / 1H / 15M / 5M 各最多 {meta.get('limit', 100)} 根，仅使用已收盘K线；不引用未来数据。  ")
     add("**评分定位：** 本报告是技术面自动排序，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
     add("")
@@ -208,20 +209,26 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
         scale_text = "止损基准为12个报价单位（仅适合与ETH价格尺度相近的标的）。"
     else:
         scale_text = "止损基准取该币种5分钟 ATR14，随各自波动率调整。"
-    add(f"统一采用**单点确认模式**：每个方案都按**自身入场价**计算止损和止盈；按 **{a.leverage:.0f}倍杠杆**，"
-        f"**单笔最大保证金亏损≤{a.max_loss_pct:.0f}%**，对应**价格止损距离≤{a.max_price_stop_pct:.2f}%**"
-        f"（{a.max_loss_pct:.0f}% ÷ {a.leverage:.0f}）。**止盈距离 = 止损距离 × 1.2，盈亏比固定校验为 1:1.2**。"
+    add(f"统一采用**单点确认模式**：每个方案都按**自身入场价**计算止损和止盈。按 **EasiCoin该合约单仓最大杠杆 {a.leverage:.0f}倍**，"
+        f"**保证金止损必须落在 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}% 区间**，换算为"
+        f"**价格止损幅度 {a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%**"
+        f"（{a.min_loss_pct:.0f}%÷{a.leverage:.0f} 至 {a.max_loss_pct:.0f}%÷{a.leverage:.0f}）。"
+        "**止盈距离≥止损距离×1.5，盈亏比要求1:1.5以上**。"
         + scale_text
-        + "若基准止损距离超过换算后的价格上限，则压缩到上限后再计算止盈；价格按各自交易所的最小报价单位取整。"
-        "本报告保留四单观察方案，只有模型评分最高且满足评优条件的一单会成为最终优先观察单。")
+        + f"若波动基准换算的保证金亏损低于{a.min_loss_pct:.0f}%，放宽到该币的{a.min_loss_pct:.0f}%下限；高于{a.max_loss_pct:.0f}%，压缩到该币的{a.max_loss_pct:.0f}%上限。"
+        "随后按各自tick取整并校验保证金区间与盈亏比。本报告保留四单观察方案，只有模型评分最高且满足评优条件的一单会成为最终优先观察单。")
     add("")
     for plan in a.plans:
         add(f"### 第{'一' if plan.order_no == 1 else '二' if plan.order_no == 2 else '三' if plan.order_no == 3 else '四'}单｜{a.symbol} {plan.kind}")
         add("")
         add(f"**方向：** {_side_cn(plan.side)}　**模型分：** {plan.score}/100　**类型：** {plan.priority}  ")
         add(f"**参考入场：** **{fmt_price(plan.entry, tick)}**  ")
-        cap_note = "，已按最大保证金亏损上限压缩" if plan.risk_cap_applied else ""
-        add(f"**预设止损：** {fmt_price(plan.stop, tick)}（价格距离 {fmt_price(plan.stop_distance, tick)}，价格止损幅度 {plan.stop_pct:.2f}%，{a.leverage:.0f}倍杠杆下保证金预计亏损 {plan.stop_pct * a.leverage:.2f}%{cap_note}）  ")
+        adjust_note = ""
+        if plan.risk_cap_applied:
+            adjust_note = f"，基准风险过大，已按{a.max_loss_pct:.0f}%保证金上限压缩"
+        elif plan.risk_floor_applied:
+            adjust_note = f"，基准风险过小，已按{a.min_loss_pct:.0f}%保证金下限设置"
+        add(f"**预设止损：** {fmt_price(plan.stop, tick)}（价格距离 {fmt_price(plan.stop_distance, tick)}，价格止损幅度 {plan.stop_pct:.2f}%，{a.leverage:.0f}倍杠杆下保证金预计亏损 {plan.stop_pct * a.leverage:.2f}%{adjust_note}）  ")
         add(f"**止盈目标：** {fmt_price(plan.tp1, tick)}（价格距离 {fmt_price(plan.tp1_distance, tick)}，价格收益率 {plan.return1_pct:.2f}%，保证金预计收益率 {plan.return1_pct * a.leverage:.2f}%，盈亏比 1:{plan.rr1:.2f}）")
         add("")
         add(f"**入场逻辑：** {plan.thesis}  ")
@@ -238,8 +245,8 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
         side = "多" if plan.side == "long" else "空"
         add(f"| {fmt_price(plan.entry, tick)}{side} | {fmt_price(plan.entry, tick)} | {fmt_price(plan.stop, tick)} | {fmt_price(plan.tp1, tick)} | {plan.stop_pct:.2f}% | {plan.return1_pct:.2f}% | {plan.stop_pct * a.leverage:.2f}% | {plan.return1_pct * a.leverage:.2f}% | 1:{plan.rr1:.2f} |")
     add("")
-    add(f"以上保证金盈亏 = 价格变动幅度 × {a.leverage:.0f}倍杠杆，**未计手续费、滑点及资金费率**；止盈止损均基于单点参考价，不是成交保证。"
-        "200倍下交易所的实际强平价可能早于止损价，开仓前必须核对逐仓/全仓、维持保证金与强平引擎。")
+    add(f"以上保证金盈亏 = 价格变动幅度 × EasiCoin该币最大杠杆 {a.leverage:.0f}倍，**未计手续费、滑点及资金费率**；止盈止损均基于单点参考价，不是成交保证。"
+        "高杠杆下交易所的实际强平价可能早于止损价，开仓前必须核对逐仓/全仓、维持保证金与强平引擎。")
     add("")
     add("## 六、行情走势推演图")
     add("")
@@ -263,14 +270,14 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("| 项目 | 数值 |")
     add("|---|---:|")
     add(f"| 方向 | {_side_cn(best.side)} |")
-    add(f"| 使用杠杆 | {a.leverage:.0f}倍 |")
+    add(f"| 使用杠杆 | EasiCoin该币单仓最大 {a.leverage:.0f}倍 |")
     add(f"| 参考入场 | {fmt_price(best.entry, tick)} |")
     add(f"| 预设止损 | {fmt_price(best.stop, tick)} |")
     add(f"| 止盈目标 | {fmt_price(best.tp1, tick)} |")
-    add(f"| 最大价格止损幅度 | {best.stop_pct:.2f}%（上限 {a.max_price_stop_pct:.2f}%） |")
-    add(f"| 保证金预计亏损 | {best.stop_pct * a.leverage:.2f}%（上限 {a.max_loss_pct:.0f}%） |")
+    add(f"| 价格止损幅度 | {best.stop_pct:.2f}%（允许 {a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%） |")
+    add(f"| 保证金预计亏损 | {best.stop_pct * a.leverage:.2f}%（要求 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}%） |")
     add(f"| 保证金预计收益 | {best.return1_pct * a.leverage:.2f}% |")
-    add(f"| 盈亏比 | 1:{best.rr1:.2f} |")
+    add(f"| 盈亏比 | 1:{best.rr1:.2f}（要求≥1:1.50） |")
     add(f"| 模型评分 | {a.score_total}/100 · {a.score_status} |")
     add(f"| 单点性质 | {best.priority} |")
     add("")
@@ -283,7 +290,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("")
     verb = "追空" if best.side == "short" else "追多"
     add(f"**最终判断：** 现在 **{fmt_price(a.price, tick)}** 先观望，等待 **{fmt_price(best.entry, tick)} {best.kind}** 的确认信号，"
-        f"比在中间位置直接{verb}更符合固定比例风控。未到单点、未确认或盈亏比不足1:1.2，均视为机会无效。")
+        f"比在中间位置直接{verb}更符合按币种杠杆制定的风控。未到单点、未确认、保证金止损不在区间或盈亏比不足1:1.5，均视为机会无效。")
     add("")
     add("---")
     add("")
@@ -316,8 +323,9 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
         f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
         f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
         f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}（价格-{p.stop_pct:.2f}%）｜止盈 {fmt_price(p.tp1, tick)}（价格+{p.return1_pct:.2f}%）\n"
-        f"杠杆 {a.leverage:.0f}倍：止损对应保证金约-{p.stop_pct * a.leverage:.2f}%，止盈约+{p.return1_pct * a.leverage:.2f}%\n"
-        f"盈亏比 1:{p.rr1:.2f}；单笔最大亏损≤{a.max_loss_pct:.0f}%保证金（对应价格止损≤{a.max_price_stop_pct:.2f}%）；未计手续费、资金费率和滑点\n"
+        f"EasiCoin该币单仓最大杠杆 {a.leverage:.0f}倍：止损对应保证金约-{p.stop_pct * a.leverage:.2f}%，止盈约+{p.return1_pct * a.leverage:.2f}%\n"
+        f"保证金止损区间 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}%（价格止损{a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%）；"
+        f"盈亏比 1:{p.rr1:.2f}（要求≥1:1.50）；未计手续费、资金费率和滑点\n"
         f"触发条件：{p.trigger}\n"
         f"失效条件：{a.invalidation_text}\n"
         f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"

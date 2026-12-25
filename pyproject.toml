@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crypto-radar-cli"
-version = "1.1.0"
-description = "Multi-timeframe crypto market scanner with ATR-normalised fixed-point trade plans"
+version = "1.2.0"
+description = "Multi-timeframe crypto scanner with EasiCoin per-symbol leverage and risk-banded trade plans"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -19,3 +19,6 @@ crypto-radar = "crypto_radar.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["crypto_radar*"]
+
+[tool.setuptools.package-data]
+crypto_radar = ["*.json"]

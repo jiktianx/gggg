@@ -376,6 +376,7 @@ def _build_plans(
     fibs: dict[str, dict[str, Any] | None],
     funding_rate: float,
     risk_mode: str = "atr",
+    min_price_stop_pct: float = 0.6,
     max_price_stop_pct: float = 1.0,
 ) -> list[Plan]:
     atr5 = states["5m"].atr
@@ -409,33 +410,36 @@ def _build_plans(
             low_sources=list(raw_level.low_sources),
         )
         entry = level.price
-        # Hard risk cap: per-plan PRICE stop distance may never exceed the
-        # equivalent price move (max margin loss / leverage; at 200x leverage
-        # a 200%-of-margin loss cap means a 1.00% adverse price move).
-        # Work in whole ticks.  For normal risk sizes we take the largest
-        # multiple of 5 ticks that fits both the volatility budget and the
-        # loss cap.  A stop of 5*n ticks then has an EXACT tick-aligned reward
-        # of 6*n ticks: 6n / 5n = 1.20, even after exchange price rounding.
-        cap_distance = entry * max_price_stop_pct / 100.0
-        risk_cap_applied = base_stop_distance > cap_distance
+        # Convert the EasiCoin margin-loss band (120%-200% by default) to a
+        # price distance using THIS symbol's own EasiCoin maximum leverage.
+        # Then clamp the ATR stop into that band and work in whole ticks.
+        # Even tick counts give an exact 1.5 reward/risk (2n -> 3n ticks).
         tick_d = Decimal(str(tick))
-        base_ticks = int((Decimal(str(base_stop_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
-        cap_ticks = int((Decimal(str(cap_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR))
-        allowed_ticks = min(base_ticks, cap_ticks)
-        if cap_ticks >= 5:
-            # At least one 5-tick unit is needed for an exact 1.2 ratio.  If the
-            # ATR budget is only 1-4 ticks, widen to 5 ticks as long as the hard
-            # margin-loss cap still allows it.
-            risk_ticks = max(5, (allowed_ticks // 5) * 5)
-            if risk_ticks > cap_ticks:
-                risk_ticks = (cap_ticks // 5) * 5
-            reward_ticks = (risk_ticks // 5) * 6
+        entry_d = Decimal(str(entry))
+        raw_ticks = max(1, int((Decimal(str(base_stop_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR)))
+        low_amount = entry_d * Decimal(str(min_price_stop_pct)) / Decimal(100)
+        high_amount = entry_d * Decimal(str(max_price_stop_pct)) / Decimal(100)
+        low_ticks = int((low_amount / tick_d).to_integral_value(rounding=ROUND_CEILING))
+        high_ticks = int((high_amount / tick_d).to_integral_value(rounding=ROUND_FLOOR))
+        high_ticks = max(1, high_ticks)
+        if low_ticks > high_ticks:
+            # This can only happen when the tick size itself is wider than the
+            # allowed band. Keep the safest in-band-or-tighter choice.
+            low_ticks = high_ticks
+        risk_floor_applied = raw_ticks < low_ticks
+        risk_cap_applied = raw_ticks > high_ticks
+        desired_ticks = min(max(raw_ticks, low_ticks), high_ticks)
+        low_even = low_ticks + (low_ticks % 2)
+        high_even = high_ticks - (high_ticks % 2)
+        if low_even <= high_even:
+            candidate = int(round(desired_ticks / 2.0)) * 2
+            risk_ticks = min(max(candidate, low_even), high_even)
+            reward_ticks = (risk_ticks // 2) * 3
         else:
-            # Ultra-coarse tick relative to the price: retain at least one tick
-            # and round reward up. Real USDT perpetuals normally take the
-            # exact 5n -> 6n branch above.
-            risk_ticks = max(1, allowed_ticks)
-            reward_ticks = math.ceil(risk_ticks * 1.2)
+            # Extremely coarse tick: use the in-band tick count and round the
+            # reward UP so the reward/risk is never below 1.5.
+            risk_ticks = desired_ticks
+            reward_ticks = math.ceil(risk_ticks * 1.5)
         stop_distance = float(Decimal(risk_ticks) * tick_d)
         tp1_distance = float(Decimal(reward_ticks) * tick_d)
         if side == "long":
@@ -490,8 +494,6 @@ def _build_plans(
             tp1=tp1,
             stop_distance=actual_risk,
             tp1_distance=actual_tp1,
-            stop_points=12.0,
-            tp1_points=14.4,
             rr1=rr1,
             return1_pct=ret1,
             trigger=trigger,
@@ -501,6 +503,7 @@ def _build_plans(
             level=level if level.sources else None,
             invalidation_price=invalidation_price,
             risk_cap_applied=risk_cap_applied,
+            risk_floor_applied=risk_floor_applied,
         )
         plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5)
         plan.score = sum(plan.score_parts.values())
@@ -652,7 +655,8 @@ def _primary_direction(states: dict[str, TimeframeState], best: Plan) -> str:
 
 
 def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int,
-                leverage: float = 200.0, max_loss_pct: float = 200.0, max_price_stop_pct: float = 1.0) -> list[tuple[str, str]]:
+                leverage: float = 200.0, min_loss_pct: float = 120.0, max_loss_pct: float = 200.0,
+                min_price_stop_pct: float = 0.6, max_price_stop_pct: float = 1.0) -> list[tuple[str, str]]:
     s4, s1, s15 = states["4h"], states["1h"], states["15m"]
     short = best.side == "short"
     if s4.bias <= -0.25:
@@ -665,7 +669,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         bull = f"小周期仍有反弹空间，上方先看 {fmt_price(best.entry, tick)} 附近压力"
         bear = f"关注 {fmt_price(best.entry, tick)} 附近诱多反转与冲高回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追空，等待 {best.kind} 触发"
-        risk = f"{leverage:.0f}x杠杆，保证金亏损≤{max_loss_pct:.0f}%（对应价格止损≤{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"EasiCoin最大{leverage:.0f}x，保证金止损区间{min_loss_pct:.0f}%-{max_loss_pct:.0f}%（价格止损{min_price_stop_pct:.2f}%-{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}（要求≥1.5），触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     else:
         bull = f"关注 {fmt_price(best.entry, tick)} 附近承接与止跌反转结构"
@@ -674,7 +678,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         else:
             bear = f"大周期仍有压制，反弹至 {fmt_price(best.entry, tick)} 附近需防再次回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追多，等待 {best.kind} 触发"
-        risk = f"{leverage:.0f}x杠杆，保证金亏损≤{max_loss_pct:.0f}%（对应价格止损≤{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"EasiCoin最大{leverage:.0f}x，保证金止损区间{min_loss_pct:.0f}%-{max_loss_pct:.0f}%（价格止损{min_price_stop_pct:.2f}%-{max_price_stop_pct:.2f}%），盈亏比1:{best.rr1:.2f}（要求≥1.5），触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     return [
         ("TA技术分析师", ta),
@@ -694,7 +698,7 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
     if best.side == "short":
         main = (
             f"主情景（{best.kind}）：价格反抽 {entry} 附近，出现扫流动性/假突破后回落，"
-            f"按 1:1.2 盈亏比看目标 {tp1}。"
+            f"按至少1:1.5的盈亏比看目标 {tp1}（本单1:{best.rr1:.2f}）。"
         )
         alt = (
             f"备选情景（突破延续）：15分钟收盘站稳 {inv} 上方，则该空单逻辑失效，取消观察；"
@@ -703,7 +707,7 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
     else:
         main = (
             f"主情景（{best.kind}）：价格回踩 {entry} 附近，出现止跌收回后反弹，"
-            f"按 1:1.2 盈亏比看目标 {tp1}。"
+            f"按至少1:1.5的盈亏比看目标 {tp1}（本单1:{best.rr1:.2f}）。"
         )
         alt = (
             f"备选情景（破位延续）：15分钟收盘跌破 {inv} 下方，则该多单逻辑失效，取消观察；"
@@ -732,12 +736,15 @@ def analyze_symbol(
     risk_mode: str = "atr",
     provider: str = "binance",
     leverage: float = 200.0,
+    leverage_source: str = "manual",
+    min_loss_pct: float = 120.0,
     max_loss_pct: float = 200.0,
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
-    if leverage <= 0 or max_loss_pct <= 0:
-        raise ValueError("leverage and max_loss_pct must be positive")
+    if leverage <= 0 or min_loss_pct <= 0 or max_loss_pct <= 0 or min_loss_pct > max_loss_pct:
+        raise ValueError("leverage and loss-percent band must be positive, with min <= max")
+    min_price_stop_pct = min_loss_pct / leverage
     max_price_stop_pct = max_loss_pct / leverage
     states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
     label_timeframes(states)
@@ -747,7 +754,8 @@ def analyze_symbol(
     fibs = find_fib_legs(states)
     plans = _build_plans(
         states, price, tick, r1, r2, s1, s2, fibs, funding_rate,
-        risk_mode=risk_mode, max_price_stop_pct=max_price_stop_pct,
+        risk_mode=risk_mode, min_price_stop_pct=min_price_stop_pct,
+        max_price_stop_pct=max_price_stop_pct,
     )
     best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
 
@@ -777,7 +785,7 @@ def analyze_symbol(
     operation = f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
     # Put strongest/most relevant resistance in the high-timeframe label.
-    roles = _role_table(states, best, price, tick, total, leverage, max_loss_pct, max_price_stop_pct)
+    roles = _role_table(states, best, price, tick, total, leverage, min_loss_pct, max_loss_pct, min_price_stop_pct, max_price_stop_pct)
 
     # Narrative sentence, deliberately constrained to measurements.
     if states["4h"].bias < -0.2 and states["1h"].bias > 0.05:
@@ -827,6 +835,8 @@ def analyze_symbol(
         risk_mode=risk_mode,
         provider=provider,
         leverage=leverage,
+        leverage_source=leverage_source,
+        min_loss_pct=min_loss_pct,
         max_loss_pct=max_loss_pct,
     )
     return analysis

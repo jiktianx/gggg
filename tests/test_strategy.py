@@ -53,7 +53,7 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(round_to_tick(62.125, 0.01, "up"), 62.13)
         self.assertEqual(fmt_price(62.1, 0.01), "62.10")
 
-    def test_plans_follow_fixed_point_geometry(self):
+    def test_plans_follow_coin_leverage_risk_band(self):
         frames = synthetic_frames()
         a = analyze_symbol(
             symbol="TESTUSDT",
@@ -70,15 +70,18 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(a.eligible)
         self.assertIsNotNone(a.watch)
         self.assertEqual(a.leverage, 200.0)
+        self.assertEqual(a.min_loss_pct, 120.0)
         self.assertEqual(a.max_loss_pct, 200.0)
+        self.assertAlmostEqual(a.min_price_stop_pct, 0.6)
         self.assertAlmostEqual(a.max_price_stop_pct, 1.0)
         for p in a.plans:
-            self.assertEqual(p.stop_points, 12.0)
-            self.assertEqual(p.tp1_points, 14.4)
             self.assertGreater(p.stop_distance, 0)
             self.assertGreater(p.tp1_distance, p.stop_distance)
-            self.assertAlmostEqual(p.rr1, 1.2, places=9)
+            self.assertGreaterEqual(p.rr1, 1.5 - 1e-9)
+            self.assertLess(p.rr1, 1.51)
+            self.assertGreaterEqual(p.stop_pct, a.min_price_stop_pct - 1e-7)
             self.assertLessEqual(p.stop_pct, a.max_price_stop_pct + 1e-9)
+            self.assertGreaterEqual(p.stop_pct * a.leverage, 120.0 - 1e-7)
             self.assertLessEqual(p.stop_pct * a.leverage, a.max_loss_pct + 1e-7)
             self.assertFalse(hasattr(p, "tp2"))
             # directional geometry
@@ -99,20 +102,40 @@ class StrategyTests(unittest.TestCase):
         )
         self.assertTrue(any(p.risk_cap_applied for p in a.plans))
         for p in a.plans:
+            self.assertGreaterEqual(p.stop_pct, 0.6 - 1e-7)
             self.assertLessEqual(p.stop_pct, 1.0 + 1e-9)
             self.assertLessEqual(p.stop_pct * a.leverage, 200.0 + 1e-7)
-            self.assertAlmostEqual(p.rr1, 1.2, places=9)
+            self.assertGreaterEqual(p.rr1, 1.5 - 1e-9)
 
-    def test_custom_loss_cap(self):
-        frames = synthetic_frames(vol=0.05)
+    def test_low_volatility_stop_is_widened_to_120_percent_margin_floor(self):
+        frames = synthetic_frames(vol=0.001)
         a = analyze_symbol(
             "CAPUSDT", "CAP", frames,
-            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0, max_loss_pct=100.0,
+            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0,
+            leverage=75.0, leverage_source="EasiCoin test",
         )
+        self.assertTrue(any(p.risk_floor_applied for p in a.plans))
         for p in a.plans:
-            self.assertLessEqual(p.stop_pct, 0.5 + 1e-9)
-            self.assertLessEqual(p.stop_pct * a.leverage, 100.0 + 1e-7)
-            self.assertAlmostEqual(p.rr1, 1.2, places=9)
+            self.assertGreaterEqual(p.stop_pct * a.leverage, 120.0 - 1e-7)
+            self.assertLessEqual(p.stop_pct * a.leverage, 200.0 + 1e-7)
+            self.assertGreaterEqual(p.rr1, 1.5 - 1e-9)
+
+    def test_different_easicoin_leverage_changes_price_band(self):
+        frames = synthetic_frames(vol=0.05)
+        a = analyze_symbol(
+            "INJUSDT", "INJ", frames,
+            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0,
+            leverage=75.0, leverage_source="EasiCoin test", min_loss_pct=120.0, max_loss_pct=200.0,
+        )
+        self.assertEqual(a.leverage, 75.0)
+        self.assertAlmostEqual(a.min_price_stop_pct, 1.6)
+        self.assertAlmostEqual(a.max_price_stop_pct, 200.0 / 75.0)
+        for p in a.plans:
+            self.assertGreaterEqual(p.stop_pct, 1.6 - 1e-7)
+            self.assertLessEqual(p.stop_pct, 200.0 / 75.0 + 1e-7)
+            self.assertGreaterEqual(p.stop_pct * 75.0, 120.0 - 1e-7)
+            self.assertLessEqual(p.stop_pct * 75.0, 200.0 + 1e-7)
+            self.assertGreaterEqual(p.rr1, 1.5 - 1e-9)
 
     def test_full_dict_is_json_serializable(self):
         import json

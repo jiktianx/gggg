@@ -79,8 +79,6 @@ class Plan:
     tp1: float
     stop_distance: float
     tp1_distance: float
-    stop_points: float
-    tp1_points: float
     rr1: float
     return1_pct: float
     trigger: str
@@ -93,6 +91,7 @@ class Plan:
     checks: list[str] = field(default_factory=list)
     invalidation_price: float = 0.0
     risk_cap_applied: bool = False
+    risk_floor_applied: bool = False
 
     @property
     def stop_pct(self) -> float:
@@ -108,8 +107,6 @@ class Plan:
             "tp1": self.tp1,
             "stop_distance": self.stop_distance,
             "tp1_distance": self.tp1_distance,
-            "stop_points": self.stop_points,
-            "tp1_points": self.tp1_points,
             "rr1": round(self.rr1, 3),
             "stop_pct": round(self.stop_pct, 4),
             "return1_pct": round(self.return1_pct, 3),
@@ -122,6 +119,7 @@ class Plan:
             "checks": self.checks,
             "invalidation_price": self.invalidation_price,
             "risk_cap_applied": self.risk_cap_applied,
+            "risk_floor_applied": self.risk_floor_applied,
             "level": (
                 {
                     "price": self.level.price,
@@ -168,12 +166,19 @@ class SymbolAnalysis:
     risk_mode: str = "atr"
     provider: str = "binance"
     leverage: float = 200.0
+    leverage_source: str = "manual"
+    min_loss_pct: float = 120.0  # percent of margin
     max_loss_pct: float = 200.0  # percent of margin, not percent of price
 
     @property
     def max_price_stop_pct(self) -> float:
         """Maximum adverse PRICE move implied by the margin loss limit."""
         return self.max_loss_pct / self.leverage if self.leverage > 0 else 0.0
+
+    @property
+    def min_price_stop_pct(self) -> float:
+        """Minimum adverse PRICE move implied by the margin loss floor."""
+        return self.min_loss_pct / self.leverage if self.leverage > 0 else 0.0
 
     def compact_dict(self) -> dict[str, Any]:
         best = self.watch or (self.plans[0] if self.plans else None)
@@ -189,6 +194,12 @@ class SymbolAnalysis:
             "primary_direction": self.primary_direction,
                 "operation": self.operation,
                 "best_order": best.as_dict() if best else None,
+            "leverage": self.leverage,
+            "leverage_source": self.leverage_source,
+            "min_loss_pct": self.min_loss_pct,
+            "max_loss_pct": self.max_loss_pct,
+            "min_price_stop_pct": self.min_price_stop_pct,
+            "max_price_stop_pct": self.max_price_stop_pct,
         }
 
     def full_dict(self) -> dict[str, Any]:
@@ -244,7 +255,10 @@ class SymbolAnalysis:
                 "scenario": self.scenario,
                 "eligible": self.eligible,
                 "leverage": self.leverage,
+                "leverage_source": self.leverage_source,
+                "min_loss_pct": self.min_loss_pct,
                 "max_loss_pct": self.max_loss_pct,
+                "min_price_stop_pct": self.min_price_stop_pct,
                 "max_price_stop_pct": self.max_price_stop_pct,
                 "exclusion_reason": self.exclusion_reason,
                 "invalid_plans": self.invalid_plans,

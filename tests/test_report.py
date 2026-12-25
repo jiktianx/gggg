@@ -36,11 +36,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(sum(SCORE_MAX.values()), 100)
         self.assertEqual(md.count("确认模式"), 1)
         self.assertNotIn("NaN", md)
-        self.assertIn("倍杠杆", md)
-        self.assertIn("单笔最大保证金亏损≤200%", md)
-        self.assertIn("对应**价格止损距离≤1.00%**", md)
+        self.assertIn("EasiCoin该合约单仓最大杠杆 200倍", md)
+        self.assertIn("保证金止损必须落在 120%–200% 区间", md)
+        self.assertIn("价格止损幅度 0.60%–1.00%", md)
+        self.assertIn("盈亏比要求1:1.5以上", md)
         self.assertNotIn("第二止盈", md)
-        self.assertIn("盈亏比固定校验为 1:1.2", md)
+        self.assertNotIn("1:1.2", md)
 
 
 if __name__ == "__main__":

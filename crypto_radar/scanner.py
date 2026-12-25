@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from .analysis import analyze_symbol
 from .exchange import BinanceFutures, OKXFutures, ExchangeError, TIMEFRAMES, fetch_all_frames, get_perpetual_universe
+from .leverage import LeverageBook, load_easicoin_leverage
 from .models import SymbolAnalysis
 from .report import best_order_message, render_markdown
 
@@ -43,7 +44,10 @@ def _run_scan_client(
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
-    leverage: float = 200.0,
+    leverage_override: float | None = None,
+    leverage_map: dict[str, float] | None = None,
+    leverage_source: str = "EasiCoin",
+    min_loss_pct: float = 120.0,
     max_loss_pct: float = 200.0,
     progress: Progress | None = None,
 ) -> ScanResult:
@@ -51,14 +55,25 @@ def _run_scan_client(
     now_ms = client.server_time()
     info = client.exchange_info()
     universe, ticks = get_perpetual_universe(info)
+    if leverage_override is not None:
+        leverage_by_symbol = {sym: float(leverage_override) for sym in universe}
+        missing_leverage: list[str] = []
+    elif leverage_map:
+        leverage_by_symbol = {sym: float(leverage_map[sym]) for sym in universe if sym in leverage_map}
+        missing_leverage = sorted(sym for sym in universe if sym not in leverage_by_symbol)
+    else:
+        raise ValueError("No leverage mapping available")
     if symbols:
         requested = [s.strip().upper() for s in symbols if s.strip()]
         unknown = [s for s in requested if s not in universe]
         if unknown:
             raise ValueError("Unknown/inactive USDT perpetual symbol(s): " + ", ".join(unknown))
+        no_leverage = [s for s in requested if s not in leverage_by_symbol]
+        if no_leverage:
+            raise ValueError("No EasiCoin leverage parameter for: " + ", ".join(no_leverage))
         selected = requested
     else:
-        selected = list(universe)
+        selected = list(leverage_by_symbol)
     tickers = client.ticker_24h()
     premiums = client.premium_index()
 
@@ -100,7 +115,9 @@ def _run_scan_client(
                 min_volume=min_volume,
                 risk_mode=risk_mode,
                 provider=getattr(client, "provider", "binance"),
-                leverage=leverage,
+                leverage=leverage_by_symbol[sym],
+                leverage_source=leverage_source,
+                min_loss_pct=min_loss_pct,
                 max_loss_pct=max_loss_pct,
             )
             results.append(a)
@@ -126,6 +143,9 @@ def _run_scan_client(
         "provider": getattr(client, "provider", "binance"),
         "endpoint": client.base_url,
         "universe_total": len(universe),
+        "easycoin_covered": len(leverage_by_symbol),
+        "easycoin_missing": len(missing_leverage),
+        "easycoin_missing_examples": missing_leverage[:20],
         "selected": len(selected),
         "analyzed": len(results),
         "eligible": len(eligible),
@@ -142,16 +162,20 @@ def _run_scan_client(
             "流动性位置": 5,
         },
         "risk_policy": {
-            "leverage": leverage,
+            "leverage_source": leverage_source,
+            "leverage_basis": "EasiCoin single-position maximum leverage (spPosMaxLeverageE2 / 100)",
+            "leverage_by_symbol": "see all_plans.csv",
+            "min_loss_pct": min_loss_pct,
             "max_loss_pct": max_loss_pct,
             "max_loss_pct_basis": "margin",
-            "max_price_stop_pct": max_loss_pct / leverage,
-            "take_profit_rr": 1.2,
+            "min_price_stop_pct": "min_loss_pct / symbol leverage",
+            "max_price_stop_pct": "max_loss_pct / symbol leverage",
+            "take_profit_rr_min": 1.5,
         },
         "point_mode": {
-            "atr": "Stop baseline = ATR14(5m); price stop capped at max loss % / leverage; take profit = 1.2 * actual stop distance",
-            "percent": "Stop baseline = entry price * 0.53%; price stop capped at max loss % / leverage; take profit = 1.2 * actual stop distance",
-            "absolute": "Stop baseline = 12 price units; price stop capped at max loss % / leverage; take profit = 1.2 * actual stop distance",
+            "atr": "Stop baseline = ATR14(5m); price stop is clamped so margin loss is in the symbol's band; reward = at least 1.5 * actual stop distance",
+            "percent": "Stop baseline = entry price * 0.53%; clamped into the symbol's margin band; reward >= 1.5 * actual stop distance",
+            "absolute": "Stop baseline = 12 price units; clamped into the symbol's margin band; reward >= 1.5 * actual stop distance",
         }.get(risk_mode, risk_mode),
         "risk_mode": risk_mode,
         "errors": errors,
@@ -170,7 +194,8 @@ def run_scan(
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
-    leverage: float = 200.0,
+    leverage: float | None = None,
+    min_loss_pct: float = 120.0,
     max_loss_pct: float = 200.0,
     progress: Progress | None = None,
 ) -> ScanResult:
@@ -181,6 +206,14 @@ def run_scan(
     perpetual market when `exchange="auto"`.
     """
     exchange = (exchange or "auto").lower()
+    leverage_book: LeverageBook | None = None
+    leverage_map: dict[str, float] | None = None
+    if leverage is None:
+        leverage_book = load_easicoin_leverage()
+        leverage_map = leverage_book.symbols
+        leverage_source = leverage_book.source
+    else:
+        leverage_source = f"manual override {leverage:g}x"
     if client is not None:
         candidates: list[Any] = [client]
     elif exchange == "binance":
@@ -203,12 +236,27 @@ def run_scan(
                 workers=workers,
                 max_symbols=max_symbols,
                 risk_mode=risk_mode,
-                leverage=leverage,
+                leverage_override=leverage,
+                leverage_map=leverage_map,
+                leverage_source=leverage_source,
+                min_loss_pct=min_loss_pct,
                 max_loss_pct=max_loss_pct,
                 progress=progress,
             )
             if reasons:
                 result.meta["fallback_notes"] = reasons
+            if leverage_book is not None:
+                result.meta["leverage_data"] = {
+                    "source": leverage_book.source,
+                    "source_url": leverage_book.source_url,
+                    "api_url": leverage_book.api_url,
+                    "field": leverage_book.field,
+                    "as_of_utc": leverage_book.as_of,
+                    "live": leverage_book.live,
+                    "catalog_symbols": len(leverage_book.symbols),
+                }
+            else:
+                result.meta["leverage_data"] = {"source": leverage_source, "override": leverage}
             return result
         except ExchangeError as exc:
             reasons.append(f"{provider}: {exc}")
@@ -261,8 +309,9 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         writer.writerow([
             "symbol", "price", "score", "status", "plan_no", "kind", "side",
             "entry", "stop", "take_profit", "stop_pct", "risk_reward",
-            "reward_pct", "leverage", "margin_loss_pct", "margin_gain_pct",
-            "max_loss_pct_margin", "max_price_stop_pct", "risk_cap_applied",
+            "reward_pct", "leverage", "leverage_source", "margin_loss_pct", "margin_gain_pct",
+            "min_loss_pct_margin", "max_loss_pct_margin", "min_price_stop_pct",
+            "max_price_stop_pct", "risk_floor_applied", "risk_cap_applied",
         ])
         for analysis in result.results:
             for plan in analysis.plans:
@@ -270,9 +319,11 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
                     analysis.symbol, analysis.price, analysis.score_total, analysis.score_status,
                     plan.order_no, plan.kind, plan.side, plan.entry, plan.stop, plan.tp1,
                     f"{plan.stop_pct:.4f}", f"{plan.rr1:.4f}", f"{plan.return1_pct:.4f}",
-                    analysis.leverage, f"{plan.stop_pct * analysis.leverage:.4f}",
+                    analysis.leverage, analysis.leverage_source,
+                    f"{plan.stop_pct * analysis.leverage:.4f}",
                     f"{plan.return1_pct * analysis.leverage:.4f}",
-                    analysis.max_loss_pct, analysis.max_price_stop_pct,
+                    analysis.min_loss_pct, analysis.max_loss_pct, analysis.min_price_stop_pct,
+                    analysis.max_price_stop_pct, str(plan.risk_floor_applied).lower(),
                     str(plan.risk_cap_applied).lower(),
                 ])
     return {

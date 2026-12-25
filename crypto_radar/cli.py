@@ -53,11 +53,13 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--workers", type=_positive_int, default=6, help="并发请求线程数（默认6）")
     p.add_argument("--max-symbols", type=_positive_int, default=None, help="按24h成交额从高到低只扫描前N个（调试用）")
     p.add_argument("--risk-mode", choices=["atr", "percent", "absolute"], default="atr",
-                   help="标准点定义：atr=1点=5mATR/12（默认，适配全市场）；percent=止损固定约0.53%%；absolute=裸12个报价单位（仅适合与ETH价格尺度相近的标的）")
-    p.add_argument("--leverage", type=_positive_float, default=200.0,
-                   help="使用杠杆倍数（默认200，即200倍）")
+                   help="止损基准：atr=5mATR14（默认）；percent=入场价×0.53%%；absolute=12个报价单位。随后都会按EasiCoin该币杠杆换算并限制到保证金止损区间")
+    p.add_argument("--leverage", type=_positive_float, default=None,
+                   help="仅用于手动覆盖；默认不设，逐币使用EasiCoin官网的单仓最大杠杆 spPosMaxLeverageE2/100")
+    p.add_argument("--min-loss-pct", type=_positive_float, default=120.0,
+                   help="单笔保证金止损下限百分比（默认120，即120%%）；价格下限 = 该值 ÷ 该币EasiCoin杠杆")
     p.add_argument("--max-loss-pct", type=_positive_float, default=200.0,
-                   help="单笔最大保证金亏损百分比（默认200，即200%%）；对应价格止损上限 = 该值 ÷ 杠杆，200倍下为1.00%%")
+                   help="单笔保证金止损上限百分比（默认200，即200%%）；价格上限 = 该值 ÷ 该币EasiCoin杠杆")
     p.add_argument("--output-dir", default="reports", help="报告输出目录（默认./reports）")
     p.add_argument("--notify", choices=["none", "telegram"], default="none", help="可选通知渠道；telegram需设置环境变量")
     p.add_argument("--alert-min-score", type=int, default=60, help="watch/notify模式下达到该分数才推送（默认60）")
@@ -85,6 +87,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _scan_once(args: argparse.Namespace) -> int:
     symbols = [x.strip().upper() for x in args.symbols.split(",") if x.strip()] if args.symbols else None
+    if args.min_loss_pct > args.max_loss_pct:
+        print("扫描失败：--min-loss-pct 不能大于 --max-loss-pct。", file=sys.stderr)
+        return 1
     try:
         result = run_scan(
             exchange=args.exchange,
@@ -95,6 +100,7 @@ def _scan_once(args: argparse.Namespace) -> int:
             max_symbols=args.max_symbols,
             risk_mode=args.risk_mode,
             leverage=args.leverage,
+            min_loss_pct=args.min_loss_pct,
             max_loss_pct=args.max_loss_pct,
         )
     except (ExchangeError, ValueError) as exc:
