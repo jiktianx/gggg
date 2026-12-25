@@ -67,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_scan_options(watch)
     watch.add_argument("--interval", type=_duration, default=900.0, help="循环间隔，例如15m、1h（默认15m）")
     watch.add_argument("--iterations", type=int, default=0, help="运行次数；0=持续运行直到Ctrl+C")
+    sub.add_parser("test-telegram", help="只发送一条Telegram私聊测试消息，跳过行情扫描")
     return parser
 
 
@@ -117,6 +118,17 @@ def main(argv: list[str] | None = None) -> int:
         argv = ["scan"] + argv
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "test-telegram":
+        if not telegram_configured():
+            print("未配置 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID。", file=sys.stderr)
+            return 2
+        try:
+            send_telegram("Crypto Radar Alerts｜Telegram 私聊测试成功。本条无交易信号。")
+        except Exception as exc:
+            print(f"Telegram 测试消息发送失败：{exc}", file=sys.stderr)
+            return 1
+        print("Telegram 测试消息已发送，未读取行情。")
+        return 0
     if args.command == "scan":
         return _scan_once(args)
     if args.command == "watch":

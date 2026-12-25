@@ -75,6 +75,14 @@ crypto-radar scan --max-symbols 30
 crypto-radar watch --interval 15m
 ```
 
+只测试 Telegram 连通性、不读取行情：
+
+```bash
+crypto-radar test-telegram
+```
+
+在 GitHub Actions 页面手动点击“Run workflow”时，也提供与旧“天赐”类似的 **“仅测试私聊，跳过行情”** 复选框；正常要报告时保持不勾选。
+
 每次扫描后都会在 `reports/` 生成：
 
 | 文件 | 内容 |
