@@ -375,6 +375,7 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
             "max_price_stop_pct", "risk_floor_applied", "risk_cap_applied",
             "account_equity_usdt", "margin_per_trade_usdt", "notional_usdt", "quantity",
             "stop_loss_usdt", "take_profit_usdt", "account_loss_pct", "account_gain_pct",
+            "score_parts_json", "patterns_123",
         ])
         for analysis in result.results:
             for plan in analysis.plans:
@@ -395,6 +396,11 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
                     position["notional_usdt"], position["quantity"], position["stop_loss_usdt"],
                     position["take_profit_usdt"], position["account_loss_pct"],
                     position["account_gain_pct"],
+                    json.dumps(plan.score_parts, ensure_ascii=False, separators=(",", ":")),
+                    "|".join(
+                        f"{item['tf']}:{item['name']}:{item['status']}:P1={item['p1']}:P2={item['p2']}:P3={item['p3']}"
+                        for item in plan.evidence.get("patterns_123", [])
+                    ),
                 ])
     return {
         "markdown": latest_md,

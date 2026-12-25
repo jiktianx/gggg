@@ -216,7 +216,21 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     fvg_text = "窗口内无未回补的匹配FVG" if not fvg else f"{fvg['tf']} {'看涨' if fvg['direction'] == 'long' else '看跌'} FVG {fmt_price(fvg['low'], tick)}–{fmt_price(fvg['high'], tick)}（距最近K线{fvg['age']}根）"
     ob_text = "窗口内无未失效的匹配订单块" if not ob else f"{ob['tf']} {'需求' if ob['direction'] == 'long' else '供给'}订单块 {fmt_price(ob['low'], tick)}–{fmt_price(ob['high'], tick)}（形成于{ob['age']}根前）"
     add(f"- **ICT OB/FVG：** {fvg_text}；{ob_text}。评分 FVG {ev.get('fvg_score', 0):.2f} / OB {ev.get('ob_score', 0):.2f}（0–1）。")
-    add(f"- **道氏/形态：** 摆动结构 {ev.get('dow_signal', 'n/a')}；匹配K线/2B形态：{'、'.join(ev.get('patterns', [])) or '无'}。")
+    add(f"- **道氏/形态：** 摆动结构 {ev.get('dow_signal', 'n/a')}；匹配K线/2B/123形态：{'、'.join(ev.get('patterns', [])) or '无'}。")
+    patterns_123 = ev.get("patterns_123", [])
+    if patterns_123:
+        status_cn = {"confirmed": "已突破P2确认", "forming": "P3形成中，等突破P2确认", "invalid": "已失效", "invalid_after_confirmation": "确认后失效"}
+        parts_123 = []
+        for p in patterns_123[:6]:
+            parts_123.append(
+                f"{p['tf']} {p['name']}（{status_cn.get(p['status'], p['status'])}）"
+                f" P1={fmt_price(p['p1'], tick)} / P2={fmt_price(p['p2'], tick)} / P3={fmt_price(p['p3'], tick)}，"
+                f"触发=P2 {fmt_price(p['trigger'], tick)}，失效=P3 {fmt_price(p['invalid'], tick)}"
+                + ("，P3略破P1属试探" if p.get("trial") else "")
+            )
+        add("- **123反转结构：** " + "；".join(parts_123) + "。")
+    else:
+        add("- **123反转结构：** 最近窗口未检测到满足下降/上升趋势→P1→P2回调→P3不破P1的三点结构；该项不给正向加分。")
     add(f"- **量价/MACD：** 方向性成交额对齐 {ev.get('volume_alignment', .5):.2f}；MACD/RSI动能对齐 {ev.get('momentum_alignment', .5):.2f}。")
     add(f"- **指标覆盖：** {a.derivatives_note or a.derivatives_source or '部分资金指标不可得'}。")
     add("")

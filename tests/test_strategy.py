@@ -3,6 +3,7 @@ import unittest
 
 from crypto_radar.analysis import (
     TFS,
+    _detect_123,
     analyze_symbol,
     analyze_timeframe,
     fmt_price,
@@ -10,6 +11,22 @@ from crypto_radar.analysis import (
     round_to_tick,
 )
 from crypto_radar.models import Candle
+
+
+def mirrored_frames(frames):
+    """Price-mirror candles to obtain a deterministic downtrend for 123-top."""
+    pivot = 300.0
+    out = {}
+    for tf, bars in frames.items():
+        out[tf] = [
+            Candle(
+                open_time=b.open_time, open=pivot - b.open, high=pivot - b.low,
+                low=pivot - b.high, close=pivot - b.close, volume=b.volume,
+                close_time=b.close_time, quote_volume=b.quote_volume, trades=b.trades,
+                taker_buy_base=b.taker_buy_base, taker_buy_quote=b.taker_buy_quote,
+            ) for b in bars
+        ]
+    return out
 
 
 def synthetic_frames(symbol_price=100.0, vol=0.006):
@@ -165,6 +182,25 @@ class StrategyTests(unittest.TestCase):
         a = analyze_symbol("TESTUSDT", "TEST", frames, float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0)
         json.dumps(a.full_dict(), ensure_ascii=False)
         self.assertTrue(a.compact_dict()["best_order"])
+
+    def test_123_bullish_reversal_is_detected_and_scored(self):
+        frames = synthetic_frames(vol=0.25)
+        states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
+        patterns = _detect_123(states)
+        bullish = [p for p in patterns if p["direction"] == "long"]
+        self.assertTrue(any(p["status"] == "confirmed" for p in bullish))
+        self.assertIn("123底反转·confirmed", max(
+            (p for p in analyze_symbol("TESTUSDT", "TEST", frames, float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0).plans
+             if p.side == "long"), key=lambda p: p.score).evidence["patterns"])
+
+    def test_123_bearish_reversal_is_detected_on_mirrored_market(self):
+        frames = mirrored_frames(synthetic_frames(vol=0.25))
+        states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
+        patterns = _detect_123(states)
+        bearish = [p for p in patterns if p["direction"] == "short"]
+        self.assertTrue(any(p["status"] == "confirmed" for p in bearish))
+        for p in bearish:
+            self.assertLessEqual(p["p3"], p["p1"] + max(0.06 * states[p["tf"]].atr, p["p1"] * 0.0008))
 
     def test_report_not_rendered_empty(self):
         # Smoke check that labels and scores are populated for all timeframes.

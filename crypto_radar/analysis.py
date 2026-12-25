@@ -716,7 +716,81 @@ def _liquidity_flow_score(plan: Plan, states: dict[str, TimeframeState], atr5: f
     }
 
 
-def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float) -> tuple[float, dict[str, Any]]:
+def _detect_123(states: dict[str, TimeframeState]) -> list[dict[str, Any]]:
+    """Detect Sperandeo-style 1-2-3 reversal points on closed 15M/5M candles.
+
+    Bullish 1-2-3: down-trend into swing low P1, rebound P2, higher/equal
+    retest P3, then a close above P2 confirms. Bearish is the mirror.
+    The trigger is P2; the pattern is invalid on a close beyond P3.
+    """
+    patterns: list[dict[str, Any]] = []
+    for tf in ("15m", "5m"):
+        st = states[tf]
+        bars = st.bars
+        n = len(bars)
+        if n < 55:
+            continue
+        e20, e50 = ema([b.close for b in bars], 20), ema([b.close for b in bars], 50)
+        raw = sorted(st.swing_highs + st.swing_lows, key=lambda p: p.index)
+        piv: list[SwingPoint] = []
+        for p in raw:
+            if p.index < n - 55:
+                continue
+            if piv and piv[-1].kind == p.kind:
+                if (p.kind == "high" and p.price > piv[-1].price) or (p.kind == "low" and p.price < piv[-1].price):
+                    piv[-1] = p
+            else:
+                piv.append(p)
+        for i in range(len(piv) - 2):
+            a, b, c = piv[i], piv[i + 1], piv[i + 2]
+            if c.index <= b.index or b.index <= a.index:
+                continue
+            if a.kind == "low" and b.kind == "high" and c.kind == "low":
+                direction, label = "long", "123底反转"
+                downtrend_at_p1 = e20[a.index] < e50[a.index]
+                enough_retrace = b.price - a.price >= 0.35 * st.atr
+                if not (downtrend_at_p1 and enough_retrace):
+                    continue
+                tolerance = max(0.06 * st.atr, a.price * 0.0008)
+                if c.price < a.price - tolerance or c.price >= b.price:
+                    continue
+                trial = c.price < a.price
+                trigger, invalid = b.price, c.price
+                confirm_idx = next((j for j in range(c.index + 1, n) if bars[j].close > trigger), None)
+                invalid_after = confirm_idx is not None and any(bars[j].close < invalid for j in range(confirm_idx + 1, n))
+            elif a.kind == "high" and b.kind == "low" and c.kind == "high":
+                direction, label = "short", "123顶反转"
+                uptrend_at_p1 = e20[a.index] > e50[a.index]
+                enough_retrace = a.price - b.price >= 0.35 * st.atr
+                if not (uptrend_at_p1 and enough_retrace):
+                    continue
+                tolerance = max(0.06 * st.atr, a.price * 0.0008)
+                if c.price > a.price + tolerance or c.price <= b.price:
+                    continue
+                trial = c.price > a.price
+                trigger, invalid = b.price, c.price
+                confirm_idx = next((j for j in range(c.index + 1, n) if bars[j].close < trigger), None)
+                invalid_after = confirm_idx is not None and any(bars[j].close > invalid for j in range(confirm_idx + 1, n))
+            else:
+                continue
+            if confirm_idx is not None:
+                status = "invalid_after_confirmation" if invalid_after else "confirmed"
+            elif (bars[-1].close < invalid) if direction == "long" else (bars[-1].close > invalid):
+                status = "invalid"
+            else:
+                status = "forming"
+            patterns.append({
+                "tf": tf, "direction": direction, "name": label, "status": status,
+                "p1": round(a.price, 10), "p2": round(b.price, 10), "p3": round(c.price, 10),
+                "trial": trial, "trigger": round(trigger, 10), "invalid": round(invalid, 10),
+                "p1_index": a.index, "p2_index": b.index, "p3_index": c.index,
+                "confirmed_index": confirm_idx, "age_bars": n - 1 - c.index,
+            })
+    return patterns
+
+
+def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float,
+                     reversals123: list[dict[str, Any]] | None = None) -> tuple[float, dict[str, Any]]:
     sign = 1 if plan.side == "long" else -1
     s15, s5 = states["15m"], states["5m"]
     dow_signal = 0
@@ -753,10 +827,21 @@ def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float)
         bears.append("2B顶")
     relevant = bulls if sign > 0 else bears
     pattern_raw = clamp(min(1.0, 0.55 + 0.15 * len(set(relevant))) if relevant else 0.20, 0.0, 1.0)
+    reversals123 = reversals123 if reversals123 is not None else _detect_123(states)
+    own_123 = [p for p in reversals123 if p["direction"] == plan.side and p["status"] in ("confirmed", "forming")]
+    opposite_123 = [p for p in reversals123 if p["direction"] != plan.side and p["status"] in ("confirmed", "forming")]
+    if own_123:
+        strongest = max(own_123, key=lambda p: (p["status"] == "confirmed", p["tf"] == "15m", -p["age_bars"]))
+        bonus = 0.25 if strongest["status"] == "confirmed" else 0.15
+        pattern_raw = clamp(pattern_raw + bonus, 0.0, 1.0)
+        relevant.append(f"{strongest['name']}·{strongest['status']}")
+    elif opposite_123:
+        pattern_raw = clamp(pattern_raw - 0.15, 0.0, 1.0)
     raw = clamp(0.45 * dow_align + 0.55 * pattern_raw, 0.0, 1.0)
     return raw, {
         "dow_signal": "higher-high/higher-low" if dow_signal > 0 else "lower-high/lower-low" if dow_signal < 0 else "range/mixed",
         "dow_alignment": round(dow_align, 3), "patterns": sorted(set(relevant)),
+        "patterns_123": reversals123,
     }
 
 
