@@ -1,0 +1,802 @@
+from __future__ import annotations
+
+import math
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING, ROUND_HALF_UP
+from statistics import mean
+from typing import Any
+
+from .indicators import atr, clamp, ema, macd, mean as avg, rsi
+from .models import Candle, Level, Plan, SwingPoint, SymbolAnalysis, TimeframeState
+
+
+TFS = ["4h", "1h", "15m", "5m"]
+TF_LABELS = {"4h": "4小时", "1h": "1小时", "15m": "15分钟", "5m": "5分钟"}
+TF_LEVEL_WEIGHT = {"4h": 3.0, "1h": 2.2, "15m": 1.5, "5m": 0.8}
+SWING_K = {"4h": 2, "1h": 2, "15m": 2, "5m": 2}
+
+
+def _sign(x: float) -> int:
+    return 1 if x > 0 else -1 if x < 0 else 0
+
+
+def detect_pivots(bars: list[Candle], k: int = 2) -> tuple[list[SwingPoint], list[SwingPoint]]:
+    highs: list[SwingPoint] = []
+    lows: list[SwingPoint] = []
+    n = len(bars)
+    if n < 2 * k + 1:
+        return highs, lows
+    for i in range(k, n - k):
+        window_h = [bars[j].high for j in range(i - k, i + k + 1)]
+        window_l = [bars[j].low for j in range(i - k, i + k + 1)]
+        if bars[i].high == max(window_h) and bars[i].high > bars[i - 1].high:
+            highs.append(SwingPoint(i, bars[i].high, bars[i].open_time, "high"))
+        if bars[i].low == min(window_l) and bars[i].low < bars[i - 1].low:
+            lows.append(SwingPoint(i, bars[i].low, bars[i].open_time, "low"))
+    return highs, lows
+
+
+def _structure_text(state: TimeframeState, closes: list[float], ema20: list[float], ema50: list[float], range_pos: float) -> str:
+    if len(state.swing_highs) >= 2 and len(state.swing_lows) >= 2:
+        hh = state.swing_highs[-1].price > state.swing_highs[-2].price
+        hl = state.swing_lows[-1].price > state.swing_lows[-2].price
+        if hh and hl:
+            swing = "高低点同步抬升"
+        elif (not hh) and (not hl):
+            swing = "高低点持续下移"
+        elif hh and not hl:
+            swing = "高点抬高、低点下移"
+        else:
+            swing = "高点降低、低点抬高"
+    else:
+        swing = "波动结构尚不完整"
+    close = closes[-1]
+    if close > ema20[-1] and close > ema50[-1]:
+        ma = "站上EMA20与EMA50"
+    elif close < ema20[-1] and close < ema50[-1]:
+        ma = "位于EMA20与EMA50下方"
+    elif ema20[-1] > ema50[-1]:
+        ma = "EMA20在EMA50上方但价格整理"
+    else:
+        ma = "EMA20在EMA50下方但价格反抽"
+    return f"{swing}，{ma}，处于近期波动区间{'上沿' if range_pos >= 0.65 else '下沿' if range_pos <= 0.35 else '中部'}"
+
+
+def analyze_timeframe(tf: str, bars: list[Candle]) -> TimeframeState:
+    if len(bars) < 55:
+        raise ValueError(f"{tf}: need at least 55 closed bars, got {len(bars)}")
+    closes = [b.close for b in bars]
+    highs = [b.high for b in bars]
+    lows = [b.low for b in bars]
+    volumes = [b.volume for b in bars]
+    quote_volumes = [b.quote_volume for b in bars]
+
+    ema20s = ema(closes, 20)
+    ema50s = ema(closes, 50)
+    rsis = rsi(closes, 14)
+    dif, dea, hist = macd(closes, 12, 26, 9)
+    atrs = atr(highs, lows, closes, 14)
+    atr_now = max(atrs[-1], closes[-1] * 1e-7, 1e-12)
+    swing_highs, swing_lows = detect_pivots(bars, SWING_K[tf])
+    n_range = 24 if tf in ("15m", "5m") else 20
+    rng_high = max(highs[-n_range:])
+    rng_low = min(lows[-n_range:])
+    rng_pos = (closes[-1] - rng_low) / max(rng_high - rng_low, 1e-12)
+
+    # Continuous trend bias in [-1, 1]. It combines location versus EMAs,
+    # EMA alignment/slope, MACD histogram and the latest swing sequence.
+    c1 = math.tanh((closes[-1] - ema50s[-1]) / (1.25 * atr_now))
+    c2 = math.tanh((ema20s[-1] - ema50s[-1]) / (0.95 * atr_now))
+    c3 = math.tanh((ema20s[-1] - ema20s[-5]) / (1.05 * atr_now))
+    c4 = math.tanh(hist[-1] / (0.33 * atr_now))
+    if len(swing_highs) >= 2 and len(swing_lows) >= 2:
+        hs = math.tanh((swing_highs[-1].price - swing_highs[-2].price) / (0.9 * atr_now))
+        ls = math.tanh((swing_lows[-1].price - swing_lows[-2].price) / (0.9 * atr_now))
+        c5 = clamp((hs + ls) / 2.0)
+    else:
+        h_recent = max(highs[-12:-4])
+        h_prev = max(highs[-24:-12]) if len(highs) >= 24 else max(highs[:12])
+        l_recent = min(lows[-12:-4])
+        l_prev = min(lows[-24:-12]) if len(lows) >= 24 else min(lows[:12])
+        c5 = clamp((math.tanh((h_recent - h_prev) / (1.0 * atr_now)) + math.tanh((l_recent - l_prev) / (1.0 * atr_now))) / 2.0)
+    bias = clamp((1.05 * c1 + 1.15 * c2 + 1.15 * c3 + 0.95 * c4 + 1.15 * c5) / 5.45)
+
+    qsum = sum(quote_volumes[-20:]) or 1e-12
+    signed_volume = sum(q * (1 if b.close > b.open else -1 if b.close < b.open else 0) for b, q in zip(bars[-20:], quote_volumes[-20:])) / qsum
+    buy_q = sum(b.taker_buy_quote for b in bars[-20:])
+    taker_imbalance = clamp(2.0 * buy_q / qsum - 1.0)
+    cvd_proxy = sum((2.0 * b.taker_buy_quote - b.quote_volume) for b in bars[-20:]) / qsum
+    vol_ratio = avg(volumes[-3:]) / max(avg(volumes[-23:-3]), 1e-12)
+
+    state = TimeframeState(
+        tf=tf,
+        bars=bars,
+        bias=bias,
+        label="",  # filled below using cross-timeframe context
+        ema20=ema20s[-1],
+        ema50=ema50s[-1],
+        ema_slope=(ema20s[-1] - ema20s[-5]),
+        macd=dif[-1],
+        macd_signal=dea[-1],
+        macd_hist=hist[-1],
+        macd_hist_slope=hist[-1] - hist[-3],
+        rsi=rsis[-1],
+        atr=atr_now,
+        close=closes[-1],
+        range_high=rng_high,
+        range_low=rng_low,
+        range_pos=clamp(rng_pos, 0.0, 1.0),
+        volume_ratio=vol_ratio,
+        signed_volume=signed_volume,
+        taker_imbalance=taker_imbalance,
+        cvd_proxy=cvd_proxy,
+        structure_text="",
+        swing_highs=swing_highs,
+        swing_lows=swing_lows,
+    )
+    state.structure_text = _structure_text(state, closes, ema20s, ema50s, rng_pos)
+    return state
+
+
+def _base_regime(bias: float) -> str:
+    if bias >= 0.38:
+        return "上涨趋势"
+    if bias >= 0.15:
+        return "震荡偏多"
+    if bias <= -0.38:
+        return "下跌趋势"
+    if bias <= -0.15:
+        return "震荡偏空"
+    return "震荡"
+
+
+def label_timeframes(states: dict[str, TimeframeState]) -> None:
+    s4, s1, s15, s5 = (states[x] for x in TFS)
+    s4.label = _base_regime(s4.bias)
+    if s4.bias <= -0.20:
+        if s1.bias <= -0.32:
+            s1.label = "下跌延续"
+        elif s1.rsi <= 42 or s1.bias > -0.10:
+            s1.label = "超跌反弹"
+        elif s1.bias < 0:
+            s1.label = "低位震荡"
+        else:
+            s1.label = "反弹修复"
+    elif s4.bias >= 0.20:
+        if s1.bias >= 0.32:
+            s1.label = "上涨延续"
+        elif s1.rsi >= 58 or s1.bias < 0.10:
+            s1.label = "高位回踩"
+        elif s1.bias > 0:
+            s1.label = "高位震荡"
+        else:
+            s1.label = "回调修复"
+    else:
+        s1.label = _base_regime(s1.bias)
+
+    if s15.bias >= 0.38:
+        s15.label = "上涨趋势"
+    elif s15.bias <= -0.38:
+        s15.label = "下跌趋势"
+    elif s15.range_pos >= 0.66:
+        s15.label = "高位震荡"
+    elif s15.range_pos <= 0.34:
+        s15.label = "低位震荡"
+    else:
+        s15.label = "区间震荡"
+
+    if s4.bias <= -0.20 and s5.bias > 0.08:
+        s5.label = "短线反弹"
+    elif s4.bias >= 0.20 and s5.bias < -0.08:
+        s5.label = "短线回调"
+    elif s5.bias >= 0.38:
+        s5.label = "短线走强"
+    elif s5.bias <= -0.38:
+        s5.label = "短线走弱"
+    else:
+        s5.label = "短线震荡"
+
+
+def build_levels(states: dict[str, TimeframeState], price: float, atr5: float) -> tuple[list[Level], list[Level], list[Level]]:
+    raw: list[tuple[float, float, str, str]] = []
+    for tf in TFS:
+        st = states[tf]
+        for sp in st.swing_highs:
+            raw.append((sp.price, TF_LEVEL_WEIGHT[tf], f"{TF_LABELS[tf]}前高", "high"))
+        for sp in st.swing_lows:
+            raw.append((sp.price, TF_LEVEL_WEIGHT[tf], f"{TF_LABELS[tf]}前低", "low"))
+    if not raw:
+        return [], [], []
+    raw.sort(key=lambda x: x[0])
+    tol = max(price * 0.0011, atr5 * 0.20, 1e-10)
+    clusters: list[dict[str, Any]] = []
+    for p, w, source, kind in raw:
+        if not clusters:
+            clusters.append({"prices": [(p, w)], "hs": [], "ls": []})
+            if kind == "high":
+                clusters[-1]["hs"].append(source)
+            else:
+                clusters[-1]["ls"].append(source)
+            continue
+        cluster = clusters[-1]
+        center = sum(px * ww for px, ww in cluster["prices"]) / sum(ww for _, ww in cluster["prices"])
+        if abs(p - center) <= tol:
+            cluster["prices"].append((p, w))
+            if kind == "high" and source not in cluster["hs"]:
+                cluster["hs"].append(source)
+            if kind == "low" and source not in cluster["ls"]:
+                cluster["ls"].append(source)
+        else:
+            clusters.append({"prices": [(p, w)], "hs": [source] if kind == "high" else [], "ls": [source] if kind == "low" else []})
+    result: list[Level] = []
+    for c in clusters:
+        wsum = sum(ww for _, ww in c["prices"])
+        avg_price = sum(px * ww for px, ww in c["prices"]) / wsum
+        # Each distinct timeframe source is counted once. Repeated touches
+        # from the same timeframe still increase the touch count.
+        weight = 0.0
+        for src in set(c["hs"] + c["ls"]):
+            for tf in TFS:
+                if src.startswith(TF_LABELS[tf]):
+                    weight += TF_LEVEL_WEIGHT[tf]
+        result.append(
+            Level(
+                price=avg_price,
+                side="above" if avg_price > price else "below",
+                weight=weight,
+                touches=len(c["prices"]),
+                high_sources=c["hs"],
+                low_sources=c["ls"],
+            )
+        )
+    above = sorted([l for l in result if l.price > price], key=lambda x: x.price)
+    below = sorted([l for l in result if l.price < price], key=lambda x: x.price, reverse=True)
+    return result, above, below
+
+
+def _actionable_levels(above: list[Level], below: list[Level], price: float, atr5: float, tick: float) -> tuple[Level, Level, Level, Level]:
+    min_dist = max(atr5 * 0.22, tick * 2)
+    a = [l for l in above if l.price - price >= min_dist]
+    b = [l for l in below if price - l.price >= min_dist]
+
+    def synthetic(side: str, offset: float) -> Level:
+        p = price + offset if side == "above" else price - offset
+        return Level(price=p, side=side, weight=0.0, touches=0, high_sources=[], low_sources=[])
+
+    if len(a) >= 1:
+        r1 = a[0]
+    else:
+        r1 = synthetic("above", max(atr5 * 0.8, tick * 3))
+    r2 = next((l for l in a if l.price - r1.price >= max(atr5 * 0.45, tick * 3)), None)
+    if r2 is None:
+        r2 = synthetic("above", (r1.price - price) + max(atr5 * 1.1, tick * 4))
+    if len(b) >= 1:
+        s1 = b[0]
+    else:
+        s1 = synthetic("below", max(atr5 * 0.8, tick * 3))
+    s2 = next((l for l in b if s1.price - l.price >= max(atr5 * 0.45, tick * 3)), None)
+    if s2 is None:
+        s2 = synthetic("below", (price - s1.price) + max(atr5 * 1.1, tick * 4))
+    return r1, r2, s1, s2
+
+
+def find_fib_legs(states: dict[str, TimeframeState]) -> dict[str, dict[str, Any] | None]:
+    st = states["5m"]
+    bars = st.bars
+    atr5 = st.atr
+    max_age = min(len(bars) - 1, 70)
+    start_idx = max(2, len(bars) - max_age)
+    highs = st.swing_highs
+    lows = st.swing_lows
+    downs: list[tuple[int, int, float, float]] = []
+    ups: list[tuple[int, int, float, float]] = []
+    for h in highs:
+        if h.index < start_idx:
+            continue
+        for l in lows:
+            if l.index <= h.index or l.index < start_idx:
+                continue
+            if h.price - l.price >= max(1.3 * atr5, 0.003 * st.close):
+                downs.append((h.index, l.index, h.price, l.price))
+    for l in lows:
+        if l.index < start_idx:
+            continue
+        for h in highs:
+            if h.index <= l.index or h.index < start_idx:
+                continue
+            if h.price - l.price >= max(1.3 * atr5, 0.003 * st.close):
+                ups.append((l.index, h.index, h.price, l.price))
+    out: dict[str, dict[str, Any] | None] = {"down": None, "up": None}
+    for key, candidates in (("down", downs), ("up", ups)):
+        if not candidates:
+            continue
+        # Prefer the most meaningful impulse leg, using amplitude first and
+        # recency as the tie-breaker. A small final wiggle should not replace
+        # the main swing that produced the current move.
+        first, second, high, low = max(candidates, key=lambda x: (x[2] - x[3], x[1]))
+        levels = {}
+        for ratio in (0.382, 0.5, 0.618, 0.786, 1.0):
+            if key == "down":
+                p = low + (high - low) * ratio
+            else:
+                p = high - (high - low) * ratio
+            levels[ratio] = p
+        out[key] = {
+            "direction": key,
+            "high": high,
+            "low": low,
+            "start_index": first,
+            "end_index": second,
+            "start_time": bars[first].open_time,
+            "end_time": bars[second].open_time,
+            "levels": levels,
+        }
+    return out
+
+
+def round_to_tick(value: float, tick: float, mode: str = "nearest") -> float:
+    if tick <= 0:
+        return value
+    d = Decimal(str(value))
+    t = Decimal(str(tick))
+    if mode == "down":
+        q = (d / t).to_integral_value(rounding=ROUND_FLOOR)
+    elif mode == "up":
+        q = (d / t).to_integral_value(rounding=ROUND_CEILING)
+    else:
+        q = (d / t).to_integral_value(rounding=ROUND_HALF_UP)
+    return float(q * t)
+
+
+def price_decimals(tick: float) -> int:
+    if tick <= 0:
+        return 6
+    s = format(tick, ".12f").rstrip("0").rstrip(".")
+    return len(s.split(".")[1]) if "." in s else 0
+
+
+def fmt_price(value: float, tick: float) -> str:
+    dec = min(price_decimals(tick), 10)
+    return f"{value:.{dec}f}"
+
+
+def _level_label(level: Level, fallback: str) -> str:
+    if level.sources:
+        return "、".join(level.sources[:3])
+    return fallback
+
+
+def _build_plans(
+    states: dict[str, TimeframeState],
+    price: float,
+    tick: float,
+    r1: Level,
+    r2: Level,
+    s1: Level,
+    s2: Level,
+    fibs: dict[str, dict[str, Any] | None],
+    funding_rate: float,
+    risk_mode: str = "atr",
+) -> list[Plan]:
+    atr5 = states["5m"].atr
+    if risk_mode == "percent":
+        # The supplied ETH review used 12 quote points at ~2260, about 0.53%.
+        stop_distance = round_to_tick(max(price * 0.0053, tick * 3), tick, "nearest")
+    elif risk_mode == "absolute":
+        # Literal price points. Only meaningful when the asset's price scale
+        # matches the user's instrument (for example an ETH review).
+        stop_distance = round_to_tick(max(12.0, tick * 3), tick, "nearest")
+    else:
+        stop_distance = round_to_tick(max(atr5, tick * 3), tick, "nearest")
+    if stop_distance <= 0:
+        stop_distance = tick * 3
+    tp1_distance = round_to_tick(stop_distance * 20.0 / 12.0, tick, "nearest")
+    tp2_distance = round_to_tick(stop_distance * 25.0 / 12.0, tick, "nearest")
+    htf = states["4h"]
+    specs = [
+        (1, "回踩确认多", "long", s1, "近端支撑"),
+        (2, "深度回调多", "long", s2, "深度支撑"),
+        (3, "反弹受阻空", "short", r1, "近端压力"),
+        (4, "高位诱多空", "short", r2, "高位压力"),
+    ]
+    plans: list[Plan] = []
+    for order_no, kind, side, raw_level, fallback in specs:
+        sign = 1 if side == "long" else -1
+        level = Level(
+            price=round_to_tick(raw_level.price, tick),
+            side=raw_level.side,
+            weight=raw_level.weight,
+            touches=raw_level.touches,
+            high_sources=list(raw_level.high_sources),
+            low_sources=list(raw_level.low_sources),
+        )
+        entry = level.price
+        if side == "long":
+            stop = round_to_tick(entry - stop_distance, tick)
+            tp1 = round_to_tick(entry + tp1_distance, tick)
+            tp2 = round_to_tick(entry + tp2_distance, tick)
+        else:
+            stop = round_to_tick(entry + stop_distance, tick)
+            tp1 = round_to_tick(entry - tp1_distance, tick)
+            tp2 = round_to_tick(entry - tp2_distance, tick)
+        actual_risk = abs(entry - stop) or stop_distance
+        actual_tp1 = abs(tp1 - entry)
+        actual_tp2 = abs(tp2 - entry)
+        rr1 = actual_tp1 / actual_risk
+        rr2 = actual_tp2 / actual_risk
+        ret1 = actual_tp1 / entry * 100.0
+        ret2 = actual_tp2 / entry * 100.0
+        source_text = _level_label(level, fallback + "（ATR投影）")
+        invalidation_price = round_to_tick(entry - sign * stop_distance * 0.5, tick)
+        if kind == "回踩确认多":
+            trigger = (
+                f"先下探 {fmt_price(level.price, tick)} 下方清扫流动性，随后 15 分钟重新收复 "
+                f"{fmt_price(level.price, tick)}，并出现止跌反转结构（长下影/看涨吞没＋放量），回踩不破才考虑。"
+            )
+            thesis = f"{source_text}形成的近端支撑，回踩确认后看技术性反弹。"
+        elif kind == "深度回调多":
+            trigger = (
+                f"深度回调至 {fmt_price(level.price, tick)} 附近，15 分钟出现明显承接"
+                f"（放量长下影/阳线吞没），且 MACD 底背离或金叉，二次回踩不破才考虑。"
+            )
+            thesis = f"{source_text}形成的深度支撑，叠加低点流动性清扫后的修复预期。"
+        elif kind == "反弹受阻空":
+            trigger = (
+                f"反弹至 {fmt_price(level.price, tick)} 附近出现假突破或长上影，5 分钟结构转空，"
+                f"反抽受阻且无法重新站稳 {fmt_price(level.price, tick)} 才考虑。"
+            )
+            thesis = f"{source_text}形成的近端压力，叠加反弹动能衰减预期。"
+        else:
+            trigger = (
+                f"先向上清扫 {fmt_price(level.price, tick)} 附近前高流动性，随后快速跌回 "
+                f"{fmt_price(level.price, tick)}，形成 2B 假突破，15 分钟二次反抽受阻才考虑。"
+            )
+            thesis = f"{source_text}形成的高位压力，叠加前高流动性清扫后的诱多反转预期。"
+        countertrend = sign * htf.bias < -0.15
+        if countertrend:
+            priority = "逆4小时趋势，优先级较低"
+        elif abs(htf.bias) < 0.15:
+            priority = "4小时震荡，按条件单处理"
+        else:
+            priority = "顺4小时趋势，优先跟踪"
+        plan = Plan(
+            order_no=order_no,
+            kind=kind,
+            side=side,
+            entry=entry,
+            stop=stop,
+            tp1=tp1,
+            tp2=tp2,
+            stop_distance=actual_risk,
+            tp1_distance=actual_tp1,
+            tp2_distance=actual_tp2,
+            stop_points=12.0,
+            tp1_points=20.0,
+            tp2_points=25.0,
+            rr1=rr1,
+            rr2=rr2,
+            return1_pct=ret1,
+            return2_pct=ret2,
+            trigger=trigger,
+            thesis=thesis,
+            countertrend=countertrend,
+            priority=priority,
+            level=level if level.sources else None,
+            invalidation_price=invalidation_price,
+        )
+        plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5)
+        plan.score = sum(plan.score_parts.values())
+        plans.append(plan)
+    return plans
+
+
+def score_plan(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, dict[str, Any] | None], funding_rate: float, atr5: float) -> dict[str, int]:
+    sign = 1 if plan.side == "long" else -1
+    s4, s1, s15, s5 = (states[x] for x in TFS)
+
+    # 1. Higher-timeframe trend (25)
+    big = round(25.0 * clamp(max(0.0, sign * s4.bias), 0.0, 1.0))
+
+    # 2. Cross-timeframe resonance (20)
+    wbias = 0.40 * s1.bias + 0.35 * s15.bias + 0.25 * s5.bias
+    resonance = round(20.0 * clamp((1.0 + sign * wbias) / 2.0))
+
+    # 3. Price action / quality of the structural location (15)
+    level_quality = min(1.0, (plan.level.weight if plan.level else 0.0) / 4.0)
+    recent_move = clamp(sign * (s5.bars[-1].close - s5.bars[-4].close) / max(atr5, 1e-12) / 1.2)
+    pattern = (recent_move + 1.0) / 2.0
+    price_action = round(15.0 * clamp(0.58 * level_quality + 0.42 * pattern))
+
+    # 4. Volume / flow proxy (15)
+    flow_raw = 0.6 * s1.signed_volume + 0.4 * s1.taker_imbalance
+    flow_aligned = clamp(sign * flow_raw)
+    # Positive funding = crowded longs, a contrarian tailwind for shorts.
+    fund_aligned = clamp(-sign * funding_rate / 0.0005)
+    volume_flow = round(15.0 * clamp(0.80 * (flow_aligned + 1.0) / 2.0 + 0.20 * (fund_aligned + 1.0) / 2.0))
+
+    # 5. Momentum / exhaustion (10)
+    # In a trend-continuation plan, momentum in the trend direction is a
+    # tailwind. In a countertrend reversal plan, we instead look for
+    # overbought/oversold conditions and a turn in the MACD histogram.
+    trend_aligned = sign * s4.bias > 0.15
+    if trend_aligned:
+        rsi_fav = clamp(sign * (s15.rsi - 50.0) / 20.0)
+        macd_level = clamp(sign * s15.macd_hist / max(atr5 * 0.25, 1e-12))
+        hist_turn = clamp(sign * s15.macd_hist_slope / max(atr5 * 0.18, 1e-12))
+        momentum_raw = 0.50 * rsi_fav + 0.30 * macd_level + 0.20 * hist_turn
+    else:
+        if sign < 0:
+            rsi_fav = clamp((s15.rsi - 50.0) / 20.0)
+        else:
+            rsi_fav = clamp((50.0 - s15.rsi) / 20.0)
+        hist_turn = clamp(sign * s15.macd_hist_slope / max(atr5 * 0.18, 1e-12))
+        momentum_raw = 0.55 * rsi_fav + 0.45 * hist_turn
+    momentum = round(10.0 * clamp((momentum_raw + 1.0) / 2.0))
+
+    # 6. Fibonacci confluence (10)
+    leg = fibs.get("down" if sign < 0 else "up")
+    fib_pts = 0
+    if leg:
+        levels = list(leg["levels"].values())[:4]
+        dist = min(abs(plan.entry - p) for p in levels)
+        fib_pts = round(10.0 * max(0.0, 1.0 - dist / max(0.45 * atr5, 1e-12)))
+
+    # 7. Liquidity position (5)
+    liq = round(5.0 * clamp(plan.level.weight / 3.0)) if plan.level else 0
+    return {
+        "大周期趋势": int(big),
+        "多周期共振": int(resonance),
+        "裸K结构": int(price_action),
+        "量价资金面": int(volume_flow),
+        "动能判断": int(momentum),
+        "斐波那契": int(fib_pts),
+        "流动性位置": int(liq),
+    }
+
+
+def _eight_steps(states: dict[str, TimeframeState], best: Plan, r1: Level, r2: Level, s1: Level, s2: Level, levels_above: list[Level], tick: float) -> list[tuple[str, str]]:
+    s4, s1h, s15 = states["4h"], states["1h"], states["15m"]
+    htf_text = "空头趋势" if s4.bias <= -0.25 else "多头趋势" if s4.bias >= 0.25 else "震荡市"
+    if s4.bias < 0 and s1h.bias > 0:
+        transmission = f"1小时{ s1h.label }，尚未扭转4小时空头结构"
+    elif s4.bias > 0 and s1h.bias < 0:
+        transmission = f"1小时{ s1h.label }，尚未扭转4小时多头结构"
+    elif s4.bias * s1h.bias > 0:
+        transmission = f"1小时{ s1h.label }，向4小时方向传导"
+    else:
+        transmission = f"1小时{ s1h.label }，周期方向分化"
+    if s4.bias * s1h.bias < -0.01 and abs(s4.bias) > 0.2 and abs(s1h.bias) > 0.08:
+        divergence = "大空小多" if s4.bias < 0 else "大多小空"
+    elif s4.bias * s1h.bias > 0.01:
+        divergence = "大小周期同向"
+    else:
+        divergence = "方向暂不明确"
+    if abs(s4.bias) >= 0.25:
+        validation = "4小时结构尚未出现反向确认" if sign_opposite(s4.bias, best.side) else "4小时趋势方向仍在"
+    else:
+        validation = "大级别尚未给出趋势方向"
+    resist_text = f"{fmt_price(r1.price, tick)}—{fmt_price(r2.price, tick)} 附近"
+    high_tf_levels = [l for l in levels_above if any(x.startswith("4小时") for x in l.sources)]
+    if high_tf_levels:
+        chosen = min(high_tf_levels, key=lambda x: abs(x.price - r2.price))
+        lo = min(chosen.price, r2.price)
+        hi = max(chosen.price, r2.price)
+        if hi - lo <= tick:
+            resist_text = f"{fmt_price(lo, tick)} 附近"
+        else:
+            resist_text = f"{fmt_price(lo, tick)}—{fmt_price(hi, tick)} 附近"
+    test_text = "测试短线压力" if r1.price - states["5m"].close < s15.atr * 1.8 else "仍在区间内运行"
+    if s4.bias < -0.15 and s1h.bias > 0.05:
+        resonance_text = "尚未共振，等待小周期转空"
+    elif s4.bias > 0.15 and s1h.bias < -0.05:
+        resonance_text = "尚未共振，等待小周期转多"
+    elif s4.bias * s1h.bias > 0.02:
+        resonance_text = "大小周期部分共振"
+    else:
+        resonance_text = "等待方向选择"
+    if best.kind in ("反弹受阻空", "高位诱多空"):
+        chain = "等待反弹受阻、流动性清扫及反转确认"
+    else:
+        chain = "等待回踩止跌、承接确认及反转 K 线"
+    return [
+        ("大周期定基调", htf_text),
+        ("周期传导", transmission),
+        ("周期背离", divergence),
+        ("跨周期验证", validation),
+        ("高周期压制", resist_text),
+        ("低周期试突破", test_text),
+        ("周期共振", resonance_text),
+        ("时序确认链", chain),
+    ]
+
+
+def sign_opposite(bias: float, side: str) -> bool:
+    return (bias > 0 and side == "short") or (bias < 0 and side == "long")
+
+
+def _primary_direction(states: dict[str, TimeframeState], best: Plan) -> str:
+    s4, s1, s15, s5 = (states[x] for x in TFS)
+    if best.side == "long":
+        if s4.bias <= -0.15:
+            return "抢反弹多"
+        if s4.bias >= 0.15 and s1.bias < -0.03:
+            return "回踩确认多"
+        if s4.bias >= 0.25:
+            return "顺势回踩多"
+        return "区间试多"
+    if s4.bias >= 0.15:
+        return "逆势摸顶空"
+    if s4.bias <= -0.15 and s1.bias > 0.03:
+        return "反弹确认空"
+    if s4.bias <= -0.25:
+        return "顺势反弹空"
+    return "区间等待方向"
+
+
+def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int) -> list[tuple[str, str]]:
+    s4, s1, s15 = states["4h"], states["1h"], states["15m"]
+    short = best.side == "short"
+    if s4.bias <= -0.25:
+        ta = "4小时空头趋势尚未反转，反弹先按修复看待"
+    elif s4.bias >= 0.25:
+        ta = "4小时多头趋势仍在，回踩先按修复看待"
+    else:
+        ta = "4小时缺乏单边方向，以区间思路为主"
+    if short:
+        bull = f"小周期仍有反弹空间，上方先看 {fmt_price(best.entry, tick)} 附近压力"
+        bear = f"关注 {fmt_price(best.entry, tick)} 附近诱多反转与冲高回落"
+        trader = f"不在 {fmt_price(price, tick)} 中间位置追空，等待 {best.kind} 触发"
+        risk = f"单笔风险固定为12标准点，触发前不追价；评分 {score}/100 仅为技术筛选"
+        pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
+    else:
+        bull = f"关注 {fmt_price(best.entry, tick)} 附近承接与止跌反转结构"
+        if s4.bias > 0.25:
+            bear = f"短线反弹接近上方压力，失守 {fmt_price(best.entry, tick)} 则回踩确认失败"
+        else:
+            bear = f"大周期仍有压制，反弹至 {fmt_price(best.entry, tick)} 附近需防再次回落"
+        trader = f"不在 {fmt_price(price, tick)} 中间位置追多，等待 {best.kind} 触发"
+        risk = f"单笔风险固定为12标准点，触发前不追价；评分 {score}/100 仅为技术筛选"
+        pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
+    return [
+        ("TA技术分析师", ta),
+        ("Bull多头研究员", bull),
+        ("Bear空头研究员", bear),
+        ("Trader交易员", trader),
+        ("Risk风控经理", risk),
+        ("PM决策经理", pm),
+    ]
+
+
+def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2: Level, s1: Level, s2: Level, tick: float, price: float) -> str:
+    sign = 1 if best.side == "long" else -1
+    entry = fmt_price(best.entry, tick)
+    inv = fmt_price(best.invalidation_price, tick)
+    tp1 = fmt_price(best.tp1, tick)
+    tp2 = fmt_price(best.tp2, tick)
+    if best.side == "short":
+        main = (
+            f"主情景（{best.kind}）：价格反抽 {entry} 附近，出现扫流动性/假突破后回落，先看 {tp1}，"
+            f"有效跌破后延伸看 {tp2}。"
+        )
+        alt = (
+            f"备选情景（突破延续）：15分钟收盘站稳 {inv} 上方，则该空单逻辑失效，取消观察；"
+            f"不立即反手，等待重新回踩确认支撑后再评估。"
+        )
+    else:
+        main = (
+            f"主情景（{best.kind}）：价格回踩 {entry} 附近，出现止跌收回后反弹，先看 {tp1}，"
+            f"延续则看 {tp2}。"
+        )
+        alt = (
+            f"备选情景（破位延续）：15分钟收盘跌破 {inv} 下方，则该多单逻辑失效，取消观察；"
+            f"不立即反手，等待反抽受阻后再评估。"
+        )
+    return "```mermaid\nflowchart TD\n" \
+           f"    A[\"现价 {fmt_price(price, tick)}\"] --> B{{\"到达单点 {entry}？\"}}\n" \
+           "    B -->|\"未到 / 无确认\"| W[\"观望，不追单\"]\n" \
+           f"    B -->|\"触发确认\"| M[\"主情景：{best.kind}\"]\n" \
+           f"    M --> T1[\"TP1 {tp1}\"]\n" \
+           f"    M --> T2[\"TP2 {tp2}\"]\n" \
+           f"    B -->|\"结构反向突破\"| X[\"逻辑失效：取消观察\"]\n" \
+           "```\n\n" + main + "\n\n" + alt
+
+
+def analyze_symbol(
+    symbol: str,
+    base: str,
+    frames: dict[str, list[Candle]],
+    price: float,
+    tick: float,
+    quote_volume: float,
+    price_change_pct: float,
+    funding_rate: float = 0.0,
+    mark_price: float = 0.0,
+    min_volume: float = 1_000_000.0,
+    risk_mode: str = "atr",
+) -> SymbolAnalysis:
+    if price <= 0 or tick <= 0:
+        raise ValueError("price and tick must be positive")
+    states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
+    label_timeframes(states)
+    atr5 = states["5m"].atr
+    all_levels, above, below = build_levels(states, price, atr5)
+    r1, r2, s1, s2 = _actionable_levels(above, below, price, atr5, tick)
+    fibs = find_fib_legs(states)
+    plans = _build_plans(states, price, tick, r1, r2, s1, s2, fibs, funding_rate, risk_mode=risk_mode)
+    best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
+
+    # Make sure a short is above the live price and a long below it. If a
+    # rounded level crossed the market, that scenario is stale, not a signal.
+    valid_plans: list[Plan] = []
+    invalid: list[str] = []
+    for p in plans:
+        if p.side == "short" and p.entry <= price:
+            invalid.append(f"{p.kind}：入场位{p.entry}已不在现价上方，视为错过，不追空")
+        elif p.side == "long" and p.entry >= price:
+            invalid.append(f"{p.kind}：入场位{p.entry}已不在现价下方，视为错过，不追多")
+        else:
+            valid_plans.append(p)
+    # Keep all four in the analysis for display, but only valid plans are ranked.
+    ranked = sorted(valid_plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry), reverse=True)
+    best = ranked[0] if ranked else best
+    for p in plans:
+        if p.score == 0 and p not in valid_plans:
+            p.priority = "点位已错过，不追单"
+    # Update non-best scores remain as computed. Status applies to the selected best.
+    total = best.score
+    status = "强候选·待确认" if total >= 78 else "可跟踪·待确认" if total >= 64 else "观察·待确认" if total >= 50 else "观望"
+    eligible = quote_volume >= min_volume and price > 0
+    exclusion = "" if eligible else f"24h成交额 {quote_volume:,.0f} USDT 低于筛选门槛 {min_volume:,.0f}"
+    primary = _primary_direction(states, best)
+    operation = f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
+    eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
+    # Put strongest/most relevant resistance in the high-timeframe label.
+    roles = _role_table(states, best, price, tick, total)
+
+    # Narrative sentence, deliberately constrained to measurements.
+    if states["4h"].bias < -0.2 and states["1h"].bias > 0.05:
+        first = "大周期仍偏空，小周期处于反弹修复"
+    elif states["4h"].bias > 0.2 and states["1h"].bias < -0.05:
+        first = "大周期仍偏多，小周期进入回调"
+    elif states["4h"].bias * states["1h"].bias > 0:
+        first = "大小周期方向基本一致"
+    else:
+        first = "大小周期方向暂时分化"
+    narrative = (
+        f"{first}；4小时结构尚未给出无条件反转信号。15分钟位于"
+        f"{fmt_price(states['15m'].range_low, tick)}—{fmt_price(states['15m'].range_high, tick)} 区间，"
+        f"当前区间位置约 {states['15m'].range_pos * 100:.0f}%。按顺大势、逆小势原则，"
+        f"优先等待 {best.entry:.{price_decimals(tick)}f} 的 {best.kind} 单点确认，而不是在中间价追单。"
+    )
+    scenario = _scenario_text(states, best, r1, r2, s1, s2, tick, price)
+    analysis = SymbolAnalysis(
+        symbol=symbol,
+        base=base,
+        price=price,
+        quote_volume=quote_volume,
+        price_change_pct=price_change_pct,
+        tick_size=tick,
+        funding_rate=funding_rate,
+        mark_price=mark_price,
+        timeframes=states,
+        levels_above=above,
+        levels_below=below,
+        plans=plans,
+        primary_direction=primary,
+        operation=operation,
+        watch=best,
+        fib=fibs,
+        invalidation_text=f"15分钟收盘{'站上' if best.side == 'short' else '跌破'} {fmt_price(best.invalidation_price, tick)} 则逻辑失效，取消该方案，不立即反手。",
+        narrative=narrative,
+        eight_steps=eight,
+        score_parts=best.score_parts,
+        score_total=total,
+        score_status=status,
+        role_table=roles,
+        scenario=scenario,
+        eligible=eligible,
+        exclusion_reason=exclusion,
+        invalid_plans=invalid,
+        scanner_note="基于已收盘K线的规则化扫描；不含订单簿、清算热力图，未使用未来K线。",
+        risk_mode=risk_mode,
+    )
+    return analysis

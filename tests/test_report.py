@@ -1,0 +1,43 @@
+import unittest
+
+from crypto_radar.analysis import analyze_symbol
+from crypto_radar.report import SCORE_MAX, render_markdown
+from tests.test_strategy import synthetic_frames
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_sections_and_numbers(self):
+        frames = synthetic_frames()
+        a = analyze_symbol("TESTUSDT", "TEST", frames, float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0)
+        meta = {
+            "now_cst": "2026-01-01 00:00:00 UTC+8",
+            "now_utc": "2025-12-31 16:00:00 UTC",
+            "universe_total": 500,
+            "analyzed": 500,
+            "eligible": 300,
+            "min_volume": 1_000_000,
+            "limit": 100,
+            "errors": {},
+        }
+        md = render_markdown(a, meta, [a])
+        for heading in [
+            "# 开单分析｜完整版1模式",
+            "## 一、当前行情综合研判",
+            "## 二、多周期结构分析",
+            "## 三、关键支撑压力与斐波那契",
+            "## 四、量价关系与交易模型评分",
+            "## 五、四单策略参考",
+            "## 六、行情走势推演图",
+            "## 七、TradingAgents 风格多角色决策",
+            "## 八、最终主策略",
+            "不构成交易建议",
+        ]:
+            self.assertIn(heading, md)
+        self.assertEqual(sum(SCORE_MAX.values()), 100)
+        self.assertEqual(md.count("确认模式"), 1)
+        self.assertNotIn("NaN", md)
+        self.assertIn("未乘杠杆", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

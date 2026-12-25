@@ -1,0 +1,27 @@
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+
+
+def telegram_configured() -> bool:
+    return bool((os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_BOT_TOKEN")) and (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID")))
+
+
+def send_telegram(text: str, timeout: float = 20.0) -> bool:
+    """Send via Telegram Bot API only when both env vars are configured."""
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_BOT_TOKEN") or "").strip()
+    chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID") or "").strip()
+    if not token or not chat_id:
+        return False
+    payload = json.dumps({"chat_id": chat_id, "text": text[:4090], "disable_web_page_preview": True}).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "crypto-radar-cli/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        return bool(body.get("ok"))

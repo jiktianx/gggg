@@ -1,1 +1,236 @@
-# gggg
+# Crypto Radar CLI
+
+**多周期加密货币全市场扫描器｜单点入场｜固定风险点数｜规则化最优观察单**
+
+这是一个只依赖 Python 标准库的命令行研究工具。它从 Binance USDⓈ-M 永续公开行情读取全部活跃的 `USDT` 永续合约，按 4H / 1H / 15M / 5M 做多周期结构分析，给四单参考策略打分，最后输出评分最高的一单。
+
+> 仅用于行情研究、扫描排序与复盘训练，不构成交易建议，不保证收益，**不会也不能代替用户下单**。模型评分不是胜率，不是交易信号保证。
+
+## 1. 核心能力
+
+- 自动发现全部 Binance USDT 永续合约（当前约 500+ 个，随交易所调整）
+- 4H、1H、15M、5M 各取最多 100 根**已收盘** K线，自动剔除未收盘K线，不引用未来数据
+- 纯标准库：EMA、MACD、RSI、ATR、摆动高低点、支撑压力聚类、斐波那契、成交量/主动买卖代理、资金费率
+- 四单观察方案：回踩确认多、深度回调多、反弹受阻空、高位诱多空
+- **单点入场，不扩展区间**；止损 **12标准点**，止盈 **20 / 25标准点**
+- 7 个维度、100 分制规则评分；评分最高单自动进入“最终主策略”
+- 自动生成中文 Markdown 报告、JSON 结构化结果、`best_order.json`
+- `watch` 循环自动扫描；支持 Telegram 可选推送
+- GitHub Actions 定时运行 / 手动触发 / 上传报告
+- 不需要 API Key（公开市场数据）；没有任何交易端点或下单代码
+
+## 2. 安装与启动
+
+要求 Python ≥ 3.10；无需第三方依赖。
+
+### 方式 A：从 GitHub 直接安装
+
+```bash
+git clone https://github.com/jiktianx/gggg.git
+cd gggg
+python -m pip install .
+```
+
+或者不 clone：
+
+```bash
+python -m pip install "git+https://github.com/jiktianx/gggg.git"
+```
+
+安装后直接启动：
+
+```bash
+crypto-radar scan
+```
+
+Windows PowerShell 如果使用 `pip install "git+https://..."`，请保留引号。
+
+### 方式 B：不安装，直接从目录运行
+
+```bash
+cd crypto-radar
+python -m crypto_radar scan
+```
+
+Windows 也可以直接运行仓库根目录的 `crypto-radar.cmd scan`（以及 `scripts\run.ps1 scan`）。
+
+Windows 没有把 `python` 加入 PATH 时，把 `python` 换成你的 Python 解释器路径。
+
+## 3. 一分钟使用
+
+```bash
+# 全市场扫描：默认评优池要求24h成交额≥500万USDT，但底层仍请求所有活跃USDT永续
+crypto-radar scan
+
+# 只看 ETH、BTC、SOL
+crypto-radar scan --symbols ETHUSDT,BTCUSDT,SOLUSDT --min-volume 0
+
+# 更严格流动性：只把24h成交额≥500万USDT的合约放进评优池
+crypto-radar scan --min-volume 5000000
+
+# 调试：只扫成交额前30个合约
+crypto-radar scan --max-symbols 30
+
+# 每15分钟重复扫描（Ctrl+C 停止）
+crypto-radar watch --interval 15m
+```
+
+每次扫描后都会在 `reports/` 生成：
+
+| 文件 | 内容 |
+|---|---|
+| `reports/latest.md` | 完整中文分析：八个章节 + 全市场评分榜 |
+| `reports/latest.json` | 扫描元数据、最优单完整数据、Top50 摘要、Top10 详情 |
+| `reports/best_order.json` | **本轮模型评分最高的单子**（最适合接入通知/其他脚本） |
+| `reports/best_order.txt` | 可直接阅读/转发的纯文本最优单摘要 |
+| `reports/scan_YYYYMMDD_HHMMSS.md/json` | 同一轮结果的带时间戳副本 |
+
+终端同时打印 Top10 和最优单摘要，不需要打开报告文件。
+
+## 4. 命令参数
+
+| 参数 | 默认 | 说明 |
+|---|---:|---|
+| `--symbols` | 全市场 | 逗号分隔合约，如 `BTCUSDT,ETHUSDT` |
+| `--min-volume` | `5000000` | 评优池的24h USDT成交额下限；底层仍会请求全量后再筛选。设为 `0` 全量参与排名（低流动性币种滑点与插针风险更高） |
+| `--limit` | `100` | 每个周期 K线根数；>100 会提高 Binance 请求权重 |
+| `--workers` | `6` | 并发线程数；有全局限速滑动窗口，不建议超过10 |
+| `--max-symbols` | 不限制 | 仅取成交额前 N 个（调试/快速试跑） |
+| `--output-dir` | `reports` | 输出目录 |
+| `--risk-mode` | `atr` | 标准点换算：`atr`、`percent`、`absolute`，见下文 |
+| `--notify` | `none` | `telegram` 时启用可选推送 |
+| `--alert-min-score` | `60` | `watch` / 通知模式下达到该评分才推送 |
+
+`watch` 额外参数：`--interval 15m`（`30s`/`15m`/`1h`）、`--iterations 1`（只跑指定轮数，0 为持续）。
+
+### 可选 Telegram 推送
+
+只设置环境变量即可，不需要修改代码；没有配置时会跳过推送但照常生成报告。程序也兼容 `TG_BOT_TOKEN` / `TG_CHAT_ID` 这两个旧变量名；GitHub 工作流使用独立的 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` Secrets，避免与仓库原有的“天赐”监控重复推送。
+
+```powershell
+$env:TELEGRAM_BOT_TOKEN = "你的Bot Token"
+$env:TELEGRAM_CHAT_ID   = "你的Chat ID"
+crypto-radar watch --interval 15m --notify telegram --alert-min-score 60
+```
+
+Telegram Bot Token 只应放在本机环境变量或 GitHub Actions Secrets，不要写进仓库。
+
+## 5. 自动运行
+
+### 本机循环
+
+```bash
+crypto-radar watch --interval 15m --min-volume 5000000
+```
+
+### GitHub Actions
+
+仓库已包含 `.github/workflows/scan.yml`：
+
+- 每 15 分钟运行一次（GitHub 定时任务可能有延迟）
+- 支持 Actions 页面手动 `Run workflow`
+- 安装本仓库并执行全市场扫描
+- 把 `reports/` 作为 artifact 上传，保留14天
+- 在仓库 Settings → Secrets → Actions 设置 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 后会自动推送最优单
+
+> 把本地目录上传到 GitHub 后，工作流才能运行。公开仓库的 Actions 运行记录和 artifact 对他人可能可见；不要提交任何私密数据。
+
+## 6. 分析框架
+
+### 6.1 八个报告章节
+
+1. **当前行情综合研判**：4H/1H/15M/5M 趋势、主要方向、当前操作、优先观察点
+2. **多周期结构分析**：每周期裸K/均线结构 + 八步周期递进确认
+3. **关键支撑压力与斐波那契**：摆动点聚类 + 最近5分钟主要摆动腿回撤
+4. **量价关系与交易模型评分**：成交量、主动买卖代理、资金费率、OB近似区 + 100分评分
+5. **四单策略参考**：单点入场、止损、TP1/TP2、盈亏比、未杠杆理论收益率
+6. **行情走势推演图**：Mermaid 条件情景，不使用未来K线
+7. **TradingAgents 风格多角色决策**：TA / Bull / Bear / Trader / Risk / PM 的本地规则化摘要
+8. **最终主策略**：评分最高的观察单 + 入场条件 + 失效条件 + 当前操作
+
+附加：全市场评分 Top10（Markdown）/ Top50（JSON）。
+
+### 6.2 四单与单点
+
+每轮对每个合约生成四个**条件观察方案**，按以下顺序写入报告：
+
+| 单 | 名称 | 方向 | 入场参考 |
+|---|---|---|---|
+| 第一单 | 回踩确认多 | 做多 | 最近支撑聚类 |
+| 第二单 | 深度回调多 | 做多 | 下一层支撑聚类 |
+| 第三单 | 反弹受阻空 | 做空 | 最近压力聚类 |
+| 第四单 | 高位诱多空 | 做空 | 下一层高位压力聚类 |
+
+每个方案必须满足自己的触发条件才允许开单；未触及单点、未确认、方向已越过入场位的方案输出“观望/错过，不追单”。**不设置“入场区间”，不扩展区间试仓。**
+
+### 6.3 止损 12 点、止盈 20–25 点怎么适配五百多个币种？
+
+模板的原生数字是 ETH≈2260 时的 12 个报价单位。直接给 BTC 用 12 个 USDT，或给价格 0.02 的小币用 12 个报价单位，都会失真。所以默认采用**波动率归一化的“标准点”**：
+
+- `--risk-mode atr`（默认）：1 标准点 = 5分钟 ATR14 ÷ 12
+  - 止损 = 12 标准点 = 1.0 × ATR14(5m)
+  - TP1 = 20 标准点 = 20/12 × ATR；盈亏比 = 20/12 ≈ **1.67R**
+  - TP2 = 25 标准点 = 25/12 × ATR；盈亏比 = 25/12 ≈ **2.08R**
+  - 报告同时显示实际价格距离与占入场价的百分比
+- `--risk-mode percent`：止损固定约 0.53%（即原模板 12/2260），TP1/TP2 仍按20/25标准点比例；不同币种的价格点数不同，但百分比风险固定
+- `--risk-mode absolute`：裸 12 个报价单位（止盈20/25个报价单位）。只适合价格尺度与模板接近的标的；不建议用于全市场排名
+
+实际价格会按交易所 `PRICE_FILTER.tickSize` 取整，所以显示盈亏比可能是 1.67 / 2.07 或 2.08，属于取整误差。盈亏比公式：`目标距离 ÷ 止损距离`。理论收益率：`目标距离 ÷ 单点入场价 × 100%`，**未乘杠杆、未计手续费、滑点、资金费率**。
+
+### 6.4 100分评分模型
+
+| 维度 | 满分 | 自动化口径 |
+|---|---:|---|
+| 大周期趋势 | 25 | 4H EMA位置、均线排列/斜率、MACD、摆动结构；候选方向与4H趋势一致得高分 |
+| 多周期共振 | 20 | 1H/15M/5M 的带权方向一致性 |
+| 裸K结构 | 15 | 候选压力/支撑的摆动点聚类权重 + 最近5M方向性动能 |
+| 量价资金面 | 15 | 1H 方向性成交额代理 + taker 主动买入不平衡 + 资金费率反向拥挤度；**不含真实逐笔CVD、清算热力图** |
+| 动能判断 | 10 | 顺势：RSI与MACD方向；逆势：超买/超卖 + 柱体转向 |
+| 斐波那契 | 10 | 5M 主要摆动腿的 0.382–0.786 回撤与单点入场价的接近程度 |
+| 流动性位置 | 5 | 单点是否位于多周期摆动高低点的汇合带 |
+
+状态：`≥78` 强候选·待确认｜`64–77` 可跟踪·待确认｜`50–63` 观察·待确认｜`<50` 观望。
+
+最优单选择：先排除 24h成交额低于 `--min-volume` 的合约；剩余评优池按“总分 → 大周期趋势分 → 24h成交额”排序；若没有任何合约达评优池，则回退到全部已分析合约。
+
+> 所有技术指标与评分均为规则化近似。没有历史胜率校准、没有组合相关性检查、没有真实滑点/冲击成本建模；不能把模型评分当作收益预期。
+
+## 7. 数据与真实性
+
+- 交易所：`https://fapi.binance.com` 公共 USDⓈ-M 永续接口
+- 接口：`/fapi/v1/exchangeInfo`、`/fapi/v1/time`、`/fapi/v1/ticker/24hr`、`/fapi/v1/premiumIndex`、`/fapi/v1/klines`
+- 仅保留 `close_time < now` 的K线；同一轮的4H/1H/15M/5M都截止到扫描时刻，不使用未来数据
+- 每轮约 517×4≈2068 个K线请求；客户端使用滑动窗口请求权重保护（≤2200/min）并对429/网络错误重试
+- 不支持做空成本、资金费率累计、盘口深度、链上数据、真实清算数据；公开K线没有逐笔主动买卖标记，CVD/主动买入为 taker-buy 代理
+- Binance API 在部分地区/网络可能不可达；失败合约会写入 `latest.json.meta.errors`，不进入排名
+
+## 8. 测试
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+测试全部离线，不访问网络；覆盖指标、ATR/点数换算、四单方向与盈亏比、评分总和、JSON 可序列化。
+
+## 9. 目录结构
+
+```text
+crypto-radar/
+├─ crypto_radar/
+│  ├─ analysis.py    # 指标、结构、支撑压力、四单、评分
+│  ├─ exchange.py    # Binance公共数据客户端、限速
+│  ├─ scanner.py     # 全市场扫描、结果落盘
+│  ├─ report.py      # 八段式中文报告、最优单摘要
+│  ├─ notify.py      # 可选 Telegram
+│  └─ cli.py         # scan / watch 命令行
+├─ tests/
+├─ reports/          # 首次扫描后生成
+├─ scripts/run.ps1   # Windows 从源码目录直接启动
+├─ .github/workflows/scan.yml
+├─ pyproject.toml
+└─ README.md
+```
+
+## 10. 合规声明
+
+本项目只读取公开市场数据，不提供投资建议，不构成招揽，不执行交易，也不保证任何收益。使用者应自行承担使用与决策风险，遵守当地法律及交易所服务条款。

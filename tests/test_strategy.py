@@ -1,0 +1,114 @@
+import math
+import unittest
+
+from crypto_radar.analysis import (
+    TFS,
+    analyze_symbol,
+    analyze_timeframe,
+    fmt_price,
+    label_timeframes,
+    round_to_tick,
+)
+from crypto_radar.models import Candle
+
+
+def synthetic_frames(symbol_price=100.0):
+    """Deterministic oscillating uptrend; no network and no future data."""
+    frames = {}
+    step_minutes = {"4h": 240, "1h": 60, "15m": 15, "5m": 1}
+    for tf in TFS:
+        bars = []
+        step_ms = step_minutes[tf] * 60_000
+        for i in range(100):
+            # A gentle upward drift with cycles so pivot detection has swings.
+            base = symbol_price * (1.0 + 0.002 * i + 0.006 * math.sin(i / 4.5))
+            o = base
+            c = base * (1.0 + 0.0008)
+            h = max(o, c) * 1.003
+            l = min(o, c) * 0.997
+            qv = 1_000_000.0 + 30_000.0 * i
+            bars.append(
+                Candle(
+                    open_time=1_700_000_000_000 + i * step_ms,
+                    open=o,
+                    high=h,
+                    low=l,
+                    close=c,
+                    volume=1000.0 + i,
+                    close_time=1_700_000_000_000 + i * step_ms + step_ms - 1,
+                    quote_volume=qv,
+                    trades=100 + i,
+                    taker_buy_base=(1000.0 + i) * (0.52 if i % 3 else 0.48),
+                    taker_buy_quote=qv * (0.52 if i % 3 else 0.48),
+                )
+            )
+        frames[tf] = bars
+    return frames
+
+
+class StrategyTests(unittest.TestCase):
+    def test_rounding(self):
+        self.assertEqual(round_to_tick(62.125, 0.01), 62.13)
+        self.assertEqual(round_to_tick(62.125, 0.01, "down"), 62.12)
+        self.assertEqual(round_to_tick(62.125, 0.01, "up"), 62.13)
+        self.assertEqual(fmt_price(62.1, 0.01), "62.10")
+
+    def test_plans_follow_fixed_point_geometry(self):
+        frames = synthetic_frames()
+        a = analyze_symbol(
+            symbol="TESTUSDT",
+            base="TEST",
+            frames=frames,
+            price=float(frames["5m"][-1].close),
+            tick=0.01,
+            quote_volume=10_000_000,
+            price_change_pct=0.0,
+            min_volume=1_000_000,
+        )
+        self.assertEqual(len(a.plans), 4)
+        self.assertEqual([p.order_no for p in a.plans], [1, 2, 3, 4])
+        self.assertTrue(a.eligible)
+        self.assertIsNotNone(a.watch)
+        for p in a.plans:
+            self.assertEqual(p.stop_points, 12.0)
+            self.assertEqual(p.tp1_points, 20.0)
+            self.assertEqual(p.tp2_points, 25.0)
+            self.assertGreater(p.stop_distance, 0)
+            self.assertGreater(p.tp1_distance, p.stop_distance)
+            self.assertGreater(p.tp2_distance, p.tp1_distance)
+            self.assertAlmostEqual(p.rr1, 20 / 12, delta=0.06)
+            self.assertAlmostEqual(p.rr2, 25 / 12, delta=0.08)
+            # directional geometry
+            if p.side == "long":
+                self.assertLess(p.stop, p.entry)
+                self.assertGreater(p.tp1, p.entry)
+                self.assertGreater(p.tp2, p.tp1)
+            else:
+                self.assertGreater(p.stop, p.entry)
+                self.assertLess(p.tp1, p.entry)
+                self.assertLess(p.tp2, p.tp1)
+        self.assertEqual(a.score_total, sum(a.score_parts.values()))
+        self.assertTrue(0 <= a.score_total <= 100)
+
+    def test_full_dict_is_json_serializable(self):
+        import json
+
+        frames = synthetic_frames()
+        a = analyze_symbol("TESTUSDT", "TEST", frames, float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0)
+        json.dumps(a.full_dict(), ensure_ascii=False)
+        self.assertTrue(a.compact_dict()["best_order"])
+
+    def test_report_not_rendered_empty(self):
+        # Smoke check that labels and scores are populated for all timeframes.
+        frames = synthetic_frames()
+        states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
+        label_timeframes(states)
+        for tf in TFS:
+            self.assertTrue(states[tf].label)
+            self.assertTrue(states[tf].structure_text)
+            self.assertTrue(-1.0 <= states[tf].bias <= 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

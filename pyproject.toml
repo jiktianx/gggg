@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crypto-radar-cli"
+version = "1.0.0"
+description = "Multi-timeframe crypto market scanner with ATR-normalised fixed-point trade plans"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Crypto Radar Contributors"}]
+keywords = ["crypto", "binance", "scanner", "technical-analysis", "research"]
+dependencies = []
+
+[project.scripts]
+crypto-radar = "crypto_radar.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["crypto_radar*"]
+

@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone, timedelta
+from typing import Any
+
+from .analysis import fmt_price, price_decimals
+from .models import Plan, SymbolAnalysis
+
+
+SCORE_MAX = {
+    "大周期趋势": 25,
+    "多周期共振": 20,
+    "裸K结构": 15,
+    "量价资金面": 15,
+    "动能判断": 10,
+    "斐波那契": 10,
+    "流动性位置": 5,
+}
+
+
+def _md_cell(value: Any) -> str:
+    return str(value).replace("|", "\\|").replace("\n", "<br>")
+
+
+def _pct(value: float) -> str:
+    return f"{value:+.2f}%"
+
+
+def _side_cn(side: str) -> str:
+    return "做多" if side == "long" else "做空"
+
+
+def _trigger_bullets(plan: Plan, tick: float) -> list[str]:
+    e = fmt_price(plan.entry, tick)
+    s = fmt_price(plan.stop, tick)
+    inv = fmt_price(plan.invalidation_price, tick)
+    if plan.kind == "回踩确认多":
+        return [
+            f"先下探 {e} 下方，完成近端低点流动性清扫；",
+            f"15分钟重新收复 {e}，并出现放量止跌反转结构（长下影/看涨吞没，MACD 金叉或底背离）；",
+            f"回踩不破 {e} 再考虑；未收回不接飞刀。",
+        ]
+    if plan.kind == "深度回调多":
+        return [
+            f"深度回调至 {e} 附近，出现明显承接；",
+            "15分钟形成放量长下影/阳线吞没，且 MACD 底背离或金叉；",
+            f"二次回踩不破 {e} 才考虑；若15分钟收盘跌破 {inv}，取消方案。",
+        ]
+    if plan.kind == "反弹受阻空":
+        return [
+            f"反弹至 {e} 附近，出现假突破或长上影；",
+            "5分钟结构转空，反抽无法重新站稳该单点；",
+            f"15分钟收盘站上 {inv} 则逻辑失效，不追空。",
+        ]
+    return [
+        f"先向上清扫 {e} 附近前高流动性；",
+        f"随后快速跌回 {e}，形成 2B 假突破；",
+        f"15分钟二次反抽受阻才考虑；15分钟收盘站上 {inv} 则逻辑失效。",
+    ]
+
+
+def _level_rows(a: SymbolAnalysis) -> list[tuple[str, str, str]]:
+    rows: list[tuple[str, str, str]] = []
+    pressure_roles = ["高周期压力", "第二压力", "近端压力"]
+    for i, lvl in enumerate(reversed(a.levels_above[:3])):
+        role = pressure_roles[min(i, len(pressure_roles) - 1)]
+        rows.append((role, fmt_price(lvl.price, a.tick_size), "、".join(lvl.sources) or "摆动点聚类"))
+    rows.append(("当前价", fmt_price(a.price, a.tick_size), "最新公开成交价"))
+    sup_roles = ["第一支撑", "关键支撑", "深度支撑", "大级别支撑"]
+    for i, lvl in enumerate(a.levels_below[:4]):
+        rows.append((sup_roles[i], fmt_price(lvl.price, a.tick_size), "、".join(lvl.sources) or "摆动点聚类"))
+    return rows
+
+
+def _fib_block(a: SymbolAnalysis) -> str:
+    best = a.watch
+    if best is None:
+        return "无可用方案。"
+    leg = a.fib.get("down" if best.side == "short" else "up")
+    if not leg:
+        leg = a.fib.get("down") or a.fib.get("up")
+    if not leg:
+        return "5分钟窗口内未检测到满足振幅门槛的斐波那契摆动腿，本期不对该指标赋分。"
+    down = leg["direction"] == "down"
+    label = "斐波那契反弹测算" if down else "斐波那契回撤测算"
+    if down:
+        intro = f"以 5 分钟约 {fmt_price(leg['high'], a.tick_size)}—{fmt_price(leg['low'], a.tick_size)} 的下跌波段计算反弹："
+    else:
+        intro = f"以 5 分钟约 {fmt_price(leg['low'], a.tick_size)}—{fmt_price(leg['high'], a.tick_size)} 的上涨波段计算回撤："
+    lines = [f"**{label}**", "", intro, "", "| 比例 | 对应位置 | 距当前价 |", "|---|---:|---:|"]
+    nearest = None
+    for ratio, level in leg["levels"].items():
+        if ratio == 1.0:
+            name = "100%"
+        else:
+            name = f"{ratio * 100:.1f}%"
+        d = level - a.price
+        lines.append(f"| {name} | {fmt_price(level, a.tick_size)} | {d:+.{price_decimals(a.tick_size)}f} |")
+        if nearest is None or abs(d) < abs(nearest[1]):
+            nearest = (ratio, d)
+    if nearest:
+        lines.extend(
+            [
+                "",
+                f"当前价最接近 **{nearest[0] * 100:.1f}%** 位置，距离约 **{abs(nearest[1]):.{price_decimals(a.tick_size)}f}** 个报价单位。"
+                "位置只是背景，不单独构成开单信号。",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[SymbolAnalysis]) -> str:
+    tick = a.tick_size
+    best = a.watch
+    assert best is not None
+    now_cst = meta.get("now_cst", "")
+    now_utc = meta.get("now_utc", "")
+    lines: list[str] = []
+    add = lines.append
+    add("# 开单分析｜完整版1模式")
+    add("")
+    add(f"> **模型最优观察单：{a.symbol} · {best.kind} · {fmt_price(best.entry, tick)}**")
+    add(">")
+    add("> 本报告由规则化多周期扫描自动生成，仅用于研究推演与复盘训练，不构成交易建议，不保证收益，不会下单。")
+    add("")
+    add(f"**扫描时间：** {now_cst} / {now_utc}  ")
+    add("**数据源：** Binance USDⓈ-M 永续公共行情 REST（K线、24h ticker、资金费率）  ")
+    add(f"**覆盖：** 发现 {meta.get('universe_total', 0)} 个 USDT 永续；本轮分析 {meta.get('analyzed', 0)} 个；"
+        f"评优池 {meta.get('eligible', 0)} 个（24h成交额 ≥ {meta.get('min_volume', 0):,.0f} USDT）  ")
+    add(f"**K线口径：** 4H / 1H / 15M / 5M 各最多 {meta.get('limit', 100)} 根，仅使用已收盘K线；不引用未来数据。  ")
+    add("**评分定位：** 本报告是技术面自动排序，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
+    add("")
+    add("## 一、当前行情综合研判")
+    add("")
+    add("| 项目 | 自动分析结果 |")
+    add("|---|---|")
+    add(f"| 复盘参考价格 | {a.symbol} · **{fmt_price(a.price, tick)}** |")
+    for tf in ("4h", "1h", "15m", "5m"):
+        st = a.timeframes[tf]
+        add(f"| {tf.upper()} 趋势 | {st.label}（趋势分 {st.bias:+.2f}） |")
+    add(f"| 主要交易方向 | **{a.primary_direction}** |")
+    add(f"| 当前操作 | **{a.operation}** |")
+    add(f"| 优先观察点位 | **{fmt_price(best.entry, tick)} {best.kind}** |")
+    add("")
+    add(a.narrative)
+    add("")
+    add("## 二、多周期结构分析")
+    add("")
+    add("| 周期 | 裸K结构与均线 | 趋势判断 |")
+    add("|---|---|---|")
+    for tf in ("4h", "1h", "15m", "5m"):
+        st = a.timeframes[tf]
+        add(f"| {tf.upper()} | {st.structure_text}；RSI {st.rsi:.1f} | {st.label} |")
+    add("")
+    add("### 八步周期递进确认")
+    add("")
+    add("| 确认项目 | 自动分析结果 |")
+    add("|---|---|")
+    for label, value in a.eight_steps:
+        add(f"| {label} | {value} |")
+    add("")
+    add("## 三、关键支撑压力与斐波那契")
+    add("")
+    add("| 类型 | 价位 | 依据 |")
+    add("|---|---:|---|")
+    for role, price, why in _level_rows(a):
+        add(f"| {role} | {price} | {why} |")
+    add("")
+    add(_fib_block(a))
+    add("")
+    add("## 四、量价关系与交易模型评分")
+    add("")
+    s4, s1, s15, s5 = (a.timeframes[x] for x in ("4h", "1h", "15m", "5m"))
+    add(f"- **成交量：** 1H 最近3根均量 / 前20根均量 = {s1.volume_ratio:.2f}；1H 方向性成交额代理 {s1.signed_volume:+.2f}，"
+        f"主动买入占比代理 {s1.taker_imbalance:+.2f}；资金费率 {a.funding_rate * 100:+.4f}%。")
+    add(f"- **成交量（4H）：** 最近3根均量 / 前20根均量 = {s4.volume_ratio:.2f}；4H 近期方向性成交额代理 {s4.signed_volume:+.2f}。")
+    above_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_above[:2]) or "暂无"
+    below_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_below[:2]) or "暂无"
+    add(f"- **流动性：** 上方关注 {above_text}；下方关注 {below_text}。")
+    ob_up = f"{fmt_price(a.plans[2].entry, tick)}–{fmt_price(a.plans[3].entry, tick)}" if len(a.plans) >= 4 else "暂无"
+    ob_dn = f"{fmt_price(a.plans[1].entry, tick)}–{fmt_price(a.plans[0].entry, tick)}" if len(a.plans) >= 4 else "暂无"
+    add(f"- **OB订单块（近似）：** 上方潜在供给观察区 {ob_up}，下方潜在需求观察区 {ob_dn}；仅由摆动点/裸K近似，不是订单簿确认。")
+    add(f"- **裸K结构：** 15M {s15.structure_text}；5M {s5.structure_text}。")
+    add("- **指标覆盖：** MACD、EMA20/50、RSI14、ATR14、成交量、主动买卖代理（CVD代理）与资金费率已计算；"
+        "未纳入订单簿深度、真实清算热力图及完整 OI 历史。公开K线没有逐笔方向标签，CVD 为 taker-buy 代理值。")
+    add("")
+    add("| 评分项 | 得分 |")
+    add("|---|---:|")
+    for key, max_points in SCORE_MAX.items():
+        add(f"| {key} | {best.score_parts.get(key, 0)}/{max_points} |")
+    add(f"| **合计** | **{a.score_total}/100 · {a.score_status}** |")
+    add("")
+    add("> 主观技术评分，未经过历史胜率校准；只对当前已收盘数据进行规则化排序，不代表预期收益。")
+    add("")
+    add("## 五、四单策略参考")
+    add("")
+    if a.risk_mode == "percent":
+        scale_text = "每个标准点按“参考入场价×0.53%÷12”折算；百分比风控固定，但不同币种的价格点数不同。"
+    elif a.risk_mode == "absolute":
+        scale_text = "每个标准点是1个报价单位：止损固定12个价格单位、止盈20/25个价格单位；该模式只适合价格尺度与模板接近的标的，不建议直接用于全市场小币种。"
+    else:
+        scale_text = "每个标准点 = 5分钟 ATR14 ÷ 12，价格距离随币种波动率自适应；它是风险点数，不是所有币种通用的固定 USDT 数值。"
+    add("统一采用**单点确认模式**：止损 **12标准点**、止盈 **20–25标准点**。"
+        + scale_text
+        + "本报告保留四单观察方案，只有模型评分最高且满足评优条件的一单会成为最终优先观察单。")
+    add("")
+    for plan in a.plans:
+        add(f"### 第{'一' if plan.order_no == 1 else '二' if plan.order_no == 2 else '三' if plan.order_no == 3 else '四'}单｜{a.symbol} {plan.kind}")
+        add("")
+        add(f"**方向：** {_side_cn(plan.side)}　**模型分：** {plan.score}/100　**类型：** {plan.priority}  ")
+        add(f"**参考入场：** **{fmt_price(plan.entry, tick)}**  ")
+        add(f"**预设止损：** {fmt_price(plan.stop, tick)}（{plan.stop_points:.0f}标准点，价格距离 {fmt_price(plan.stop_distance, tick)}，约 {plan.stop_distance / plan.entry * 100:.2f}%）  ")
+        add(f"**第一止盈：** {fmt_price(plan.tp1, tick)}（价格距离 {fmt_price(plan.tp1_distance, tick)}，未杠杆收益率 {plan.return1_pct:.2f}%，盈亏比 1:{plan.rr1:.2f}）  ")
+        add(f"**第二止盈：** {fmt_price(plan.tp2, tick)}（价格距离 {fmt_price(plan.tp2_distance, tick)}，未杠杆收益率 {plan.return2_pct:.2f}%，盈亏比 1:{plan.rr2:.2f}）")
+        add("")
+        add(f"**入场逻辑：** {plan.thesis}  ")
+        add(f"**触发条件：** {plan.trigger}")
+        if (plan.side == "long" and plan.entry >= a.price) or (plan.side == "short" and plan.entry <= a.price):
+            add("")
+            add("> ⚠ 该单点已越过现价，视为错过，不追单。")
+        add("")
+    add("### 四单理论价格收益率")
+    add("")
+    add("| 策略 | 单点入场 | TP1 | 理论收益率 | TP2 | 理论收益率 |")
+    add("|---|---:|---:|---:|---:|---:|")
+    for plan in a.plans:
+        side = "多" if plan.side == "long" else "空"
+        add(f"| {fmt_price(plan.entry, tick)}{side} | {fmt_price(plan.entry, tick)} | {fmt_price(plan.tp1, tick)} | {plan.return1_pct:.2f}% | {fmt_price(plan.tp2, tick)} | {plan.return2_pct:.2f}% |")
+    add("")
+    add("以上为**未乘杠杆、未计手续费、滑点及资金费率**的理论价格收益率；止盈止损均基于单点参考价，不是成交保证。")
+    add("")
+    add("## 六、行情走势推演图")
+    add("")
+    add(a.scenario)
+    add("")
+    add("> 图中为条件化情景推演，不使用未来K线；未触发确认则放弃，不提前预判突破。")
+    add("")
+    add("## 七、TradingAgents 风格多角色决策")
+    add("")
+    add("| 分析角色 | 当前规则化观点 |")
+    add("|---|---|")
+    for role, view in a.role_table:
+        add(f"| {role} | {_md_cell(view)} |")
+    add("")
+    add("> 说明：以上角色是本地规则生成的多视角摘要，便于按固定模板阅读；并未调用 TradingAgents 官方框架或外部大模型。")
+    add("")
+    add("## 八、最终主策略")
+    add("")
+    add(f"### 等待确认｜{a.symbol} {fmt_price(best.entry, tick)} {best.kind}")
+    add("")
+    add("| 项目 | 数值 |")
+    add("|---|---:|")
+    add(f"| 方向 | {_side_cn(best.side)} |")
+    add(f"| 参考入场 | {fmt_price(best.entry, tick)} |")
+    add(f"| 预设止损 | {fmt_price(best.stop, tick)} |")
+    add(f"| 第一止盈 | {fmt_price(best.tp1, tick)} |")
+    add(f"| 第二止盈 | {fmt_price(best.tp2, tick)} |")
+    add(f"| 盈亏比 | 1:{best.rr1:.2f} / 1:{best.rr2:.2f} |")
+    add(f"| 模型评分 | {a.score_total}/100 · {a.score_status} |")
+    add(f"| 单点性质 | {best.priority} |")
+    add("")
+    add("#### 入场条件")
+    add("")
+    for item in _trigger_bullets(best, tick):
+        add(f"- {item}")
+    add("")
+    add(f"**失效条件：** {a.invalidation_text} 硬止损仍为 {fmt_price(best.stop, tick)}；触发逻辑失效时不等待硬止损。")
+    add("")
+    verb = "追空" if best.side == "short" else "追多"
+    add(f"**最终判断：** 现在 **{fmt_price(a.price, tick)}** 先观望，等待 **{fmt_price(best.entry, tick)} {best.kind}** 的确认信号，"
+        f"比在中间位置直接{verb}更符合固定点数风控。未到单点、未确认、盈亏比不足，均视为机会无效。")
+    add("")
+    add("---")
+    add("")
+    add("## 附：全市场模型评分榜（前10）")
+    add("")
+    add("| 排名 | 合约 | 现价 | 模型最优方案 | 单点入场 | 评分 | 状态 |")
+    add("|---:|---|---:|---|---:|---:|---|")
+    for i, item in enumerate(leaderboard[:10], start=1):
+        w = item.watch
+        if w is None:
+            continue
+        add(f"| {i} | {item.symbol} | {fmt_price(item.price, item.tick_size)} | {w.kind} | {fmt_price(w.entry, item.tick_size)} | {item.score_total} | {item.score_status} |")
+    add("")
+    if meta.get("errors"):
+        add(f"> 数据窗口内 {len(meta['errors'])} 个合约请求失败，未纳入排名；详情见 latest.json。")
+        add("")
+    add("**风险声明：** 本文由公开行情自动生成，仅作行情研究推演与复盘训练，不构成投资建议、交易指令或收益承诺。"
+        "数字资产波动剧烈，模型可能出错；历史技术指标不代表未来表现。")
+    add("")
+    return "\n".join(lines)
+
+
+def best_order_message(a: SymbolAnalysis, meta: dict[str, Any]) -> str:
+    p = a.watch
+    if p is None:
+        return "本轮无有效候选单，输出观望。"
+    tick = a.tick_size
+    return (
+        f"【模型评分最高观察单｜仅研究，不构成交易建议】\n"
+        f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
+        f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
+        f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}｜TP1 {fmt_price(p.tp1, tick)}｜TP2 {fmt_price(p.tp2, tick)}\n"
+        f"盈亏比 1:{p.rr1:.2f} / 1:{p.rr2:.2f}；仓位与杠杆未计算\n"
+        f"触发条件：{p.trigger}\n"
+        f"失效条件：{a.invalidation_text}\n"
+        f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"
+    )
+
+
+def render_console_leaderboard(ranked: list[SymbolAnalysis], n: int = 10) -> str:
+    lines = ["排名  合约            评分  最优方案            单点入场        "]
+    for i, a in enumerate(ranked[:n], start=1):
+        p = a.watch
+        if not p:
+            continue
+        lines.append(f"{i:>3}   {a.symbol:<14} {a.score_total:>4}  {p.kind:<15} {fmt_price(p.entry, a.tick_size):>12}")
+    return "\n".join(lines)
