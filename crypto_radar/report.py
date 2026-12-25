@@ -299,13 +299,13 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     return "\n".join(lines)
 
 
-def best_order_message(a: SymbolAnalysis, meta: dict[str, Any]) -> str:
+def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "全市场模型评分最高观察单") -> str:
     p = a.watch
     if p is None:
         return "本轮无有效候选单，输出观望。"
     tick = a.tick_size
     return (
-        f"【模型评分最高观察单｜仅研究，不构成交易建议】\n"
+        f"【{heading}｜仅研究，不构成交易建议】\n"
         f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
         f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
         f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}｜TP1 {fmt_price(p.tp1, tick)}｜TP2 {fmt_price(p.tp2, tick)}\n"

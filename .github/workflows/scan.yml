@@ -37,7 +37,7 @@ jobs:
           if [ "${{ inputs.test_message }}" = "true" ]; then
             crypto-radar test-telegram
           elif [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports --notify telegram --alert-min-score 60
+            crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports --notify telegram --alert-min-score 0 --notify-symbols ETHUSDT,BTCUSDT
           else
             crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports
           fi

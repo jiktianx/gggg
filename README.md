@@ -109,6 +109,7 @@ crypto-radar test-telegram
 | `--risk-mode` | `atr` | 标准点换算：`atr`、`percent`、`absolute`，见下文 |
 | `--notify` | `none` | `telegram` 时启用可选推送 |
 | `--alert-min-score` | `60` | `watch` / 通知模式下达到该评分才推送 |
+| `--notify-symbols` | 空 | 除全市场最优外，额外固定推送这些币各自的模型最优单，逗号分隔（如 `ETHUSDT,BTCUSDT`）；不受 `alert-min-score` 限制 |
 
 `watch` 额外参数：`--interval 15m`（`30s`/`15m`/`1h`）、`--iterations 1`（只跑指定轮数，0 为持续）。
 
@@ -142,7 +143,7 @@ crypto-radar watch --interval 15m --min-volume 5000000
 - 支持 Actions 页面手动 `Run workflow`
 - 安装本仓库并执行全市场扫描
 - 把 `reports/` 作为 artifact 上传，保留14天
-- 在仓库 Settings → Secrets → Actions 设置 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 后会自动推送最优单
+- 在仓库 Settings → Secrets → Actions 设置 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 后，每轮固定推送三条：**全市场最优单 + ETHUSDT 专单 + BTCUSDT 专单**；三个币种各自的评分、单点入场、止损止盈、触发与失效条件都会分别说明
 
 > 把本地目录上传到 GitHub 后，工作流才能运行。公开仓库的 Actions 运行记录和 artifact 对他人可能可见；不要提交任何私密数据。
 

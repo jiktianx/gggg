@@ -50,6 +50,7 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--output-dir", default="reports", help="报告输出目录（默认./reports）")
     p.add_argument("--notify", choices=["none", "telegram"], default="none", help="可选通知渠道；telegram需设置环境变量")
     p.add_argument("--alert-min-score", type=int, default=60, help="watch/notify模式下达到该分数才推送（默认60）")
+    p.add_argument("--notify-symbols", default="", help="除全市场最优外，额外固定推送这些币各自的模型最优单（逗号分隔，如 ETHUSDT,BTCUSDT）；不受 alert-min-score 限制")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -94,14 +95,30 @@ def _scan_once(args: argparse.Namespace) -> int:
     if args.notify == "telegram":
         if not telegram_configured():
             print("提示：未设置 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID，本次不发送 Telegram。", file=sys.stderr)
-        elif result.best.score_total >= args.alert_min_score:
-            try:
-                sent = send_telegram(best_order_message(result.best, result.meta))
-                print("Telegram 推送：" + ("成功" if sent else "未发送"), file=sys.stderr)
-            except Exception as exc:
-                print(f"Telegram 推送失败（报告仍已保存）：{exc}", file=sys.stderr)
         else:
-            print(f"最高分 {result.best.score_total} 低于 --alert-min-score {args.alert_min_score}，不推送。", file=sys.stderr)
+            # 1) Global highest-scoring setup, optionally gated by score.
+            dispatches: list[tuple[str, str]] = []
+            if result.best.score_total >= args.alert_min_score:
+                dispatches.append(("全市场最优", best_order_message(result.best, result.meta)))
+            else:
+                print(f"全市场最高分 {result.best.score_total} 低于 --alert-min-score {args.alert_min_score}，不推送全市场最优；固定币种专单不受此门槛限制。", file=sys.stderr)
+            # 2) Dedicated follow-ups for fixed symbols such as ETHUSDT/BTCUSDT.
+            by_symbol = {a.symbol: a for a in result.results}
+            for raw_symbol in (args.notify_symbols or "").split(","):
+                symbol = raw_symbol.strip().upper()
+                if not symbol:
+                    continue
+                symbol_analysis = by_symbol.get(symbol)
+                if symbol_analysis is None:
+                    print(f"固定推送币种 {symbol} 不在本轮分析结果中，跳过。", file=sys.stderr)
+                    continue
+                dispatches.append((f"{symbol} 专单", best_order_message(symbol_analysis, result.meta, f"{symbol} 专单")))
+            for label, message in dispatches:
+                try:
+                    sent = send_telegram(message)
+                    print(f"Telegram 推送（{label}）：" + ("成功" if sent else "未发送"), file=sys.stderr)
+                except Exception as exc:
+                    print(f"Telegram 推送（{label}）失败（报告仍已保存）：{exc}", file=sys.stderr)
     return 0
 
 
