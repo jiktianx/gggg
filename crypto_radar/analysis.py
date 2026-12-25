@@ -378,6 +378,7 @@ def _build_plans(
     risk_mode: str = "atr",
     min_price_stop_pct: float = 0.6,
     max_price_stop_pct: float = 1.0,
+    flow_context: dict[str, Any] | None = None,
 ) -> list[Plan]:
     atr5 = states["5m"].atr
     if risk_mode == "percent":
@@ -505,13 +506,13 @@ def _build_plans(
             risk_cap_applied=risk_cap_applied,
             risk_floor_applied=risk_floor_applied,
         )
-        plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5)
+        plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5, flow_context=flow_context)
         plan.score = sum(plan.score_parts.values())
         plans.append(plan)
     return plans
 
 
-def score_plan(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, dict[str, Any] | None], funding_rate: float, atr5: float) -> dict[str, int]:
+def _score_plan_legacy(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, dict[str, Any] | None], funding_rate: float, atr5: float) -> dict[str, int]:
     sign = 1 if plan.side == "long" else -1
     s4, s1, s15, s5 = (states[x] for x in TFS)
 
@@ -573,6 +574,245 @@ def score_plan(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, di
         "斐波那契": int(fib_pts),
         "流动性位置": int(liq),
     }
+
+
+def _find_fair_value_gaps(states: dict[str, TimeframeState]) -> list[dict[str, Any]]:
+    """Three-candle ICT fair-value gaps from recent closed candles."""
+    zones: list[dict[str, Any]] = []
+    for tf in ("15m", "5m"):
+        bars = states[tf].bars
+        n = len(bars)
+        for i in range(max(2, n - 42), n):
+            left, right = bars[i - 2], bars[i]
+            if right.low > left.high:
+                lo, hi, direction = left.high, right.low, "long"
+                mitigated = any(b.low <= lo for b in bars[i + 1:])
+            elif right.high < left.low:
+                lo, hi, direction = right.high, left.low, "short"
+                mitigated = any(b.high >= hi for b in bars[i + 1:])
+            else:
+                continue
+            if not mitigated:
+                zones.append({"kind": "FVG", "tf": tf, "direction": direction, "low": lo, "high": hi, "age": n - 1 - i})
+    return zones
+
+
+def _find_order_blocks(states: dict[str, TimeframeState]) -> list[dict[str, Any]]:
+    """Order-block approximation: last opposite candle before a displacement."""
+    zones: list[dict[str, Any]] = []
+    for tf in ("15m", "5m"):
+        bars = states[tf].bars
+        n = len(bars)
+        for i in range(max(0, n - 44), n - 3):
+            c = bars[i]
+            if c.close < c.open:
+                for j in range(i + 1, min(n, i + 4)):
+                    if bars[j].close > c.high:
+                        if not any(b.low < c.low for b in bars[j + 1:]):
+                            zones.append({"kind": "OB", "tf": tf, "direction": "long", "low": c.low, "high": c.high, "age": n - 1 - i})
+                        break
+            elif c.close > c.open:
+                for j in range(i + 1, min(n, i + 4)):
+                    if bars[j].close < c.low:
+                        if not any(b.high > c.high for b in bars[j + 1:]):
+                            zones.append({"kind": "OB", "tf": tf, "direction": "short", "low": c.low, "high": c.high, "age": n - 1 - i})
+                        break
+    return zones
+
+
+def _nearest_zone_score(zones: list[dict[str, Any]], direction: str, entry: float, atr5: float) -> tuple[float, dict[str, Any] | None]:
+    best_score, best_zone = 0.0, None
+    for z in zones:
+        if z["direction"] != direction:
+            continue
+        if z["low"] <= entry <= z["high"]:
+            dist = 0.0
+        else:
+            dist = min(abs(entry - z["low"]), abs(entry - z["high"]))
+        proximity = clamp(1.0 - dist / max(0.85 * atr5, 1e-12))
+        recency = clamp(1.0 - z["age"] / 42.0)
+        score = 0.75 * proximity + 0.25 * recency
+        if score > best_score:
+            best_score, best_zone = score, z
+    return best_score, best_zone
+
+
+def _historical_wick_score(plan: Plan, states: dict[str, TimeframeState], atr5: float) -> tuple[float, dict[str, Any]]:
+    """Historical pivot confluence and actual rejection-wick touches at this level."""
+    level = plan.level
+    if level is None:
+        return 0.0, {"level_weight": 0.0, "touches": 0, "wick_touches": 0}
+    hist = clamp(0.60 * min(1.0, level.weight / 8.0) + 0.40 * min(1.0, level.touches / 8.0))
+    wick_count = 0
+    tol = max(atr5 * 0.18, plan.entry * 0.0005)
+    for tf in ("15m", "5m"):
+        for bar in states[tf].bars[-24:]:
+            rng = bar.high - bar.low
+            if rng <= 0 or not (bar.low - tol <= level.price <= bar.high + tol):
+                continue
+            lower_wick = min(bar.open, bar.close) - bar.low
+            upper_wick = bar.high - max(bar.open, bar.close)
+            if plan.side == "long" and lower_wick / rng >= 0.32:
+                wick_count += 1
+            elif plan.side == "short" and upper_wick / rng >= 0.32:
+                wick_count += 1
+    wick = clamp(wick_count / 4.0)
+    return clamp(0.65 * hist + 0.35 * wick), {
+        "level_weight": round(level.weight, 2), "touches": level.touches,
+        "wick_touches": wick_count, "historical_score": round(hist, 3),
+    }
+
+
+def _liquidity_flow_score(plan: Plan, states: dict[str, TimeframeState], atr5: float, flow: dict[str, Any]) -> tuple[float, dict[str, Any]]:
+    """Liquidity sweep / trap evidence plus actual funding, OI and CVD alignment."""
+    sign = 1 if plan.side == "long" else -1
+    level_price = plan.level.price if plan.level else plan.entry
+    bars = states["5m"].bars
+    sweep_best = 0.0
+    for idx, bar in enumerate(bars[-30:]):
+        rng = bar.high - bar.low
+        if rng <= 0:
+            continue
+        if sign > 0 and bar.low < level_price < bar.close:
+            depth = clamp((level_price - bar.low) / max(atr5, 1e-12))
+            close_loc = clamp((bar.close - bar.low) / rng)
+            recency = clamp(1.0 - (len(bars[-30:]) - 1 - idx) / 30.0)
+            sweep_best = max(sweep_best, (0.55 * depth + 0.45 * close_loc) * (0.55 + 0.45 * recency))
+        elif sign < 0 and bar.high > level_price > bar.close:
+            depth = clamp((bar.high - level_price) / max(atr5, 1e-12))
+            close_loc = clamp((bar.high - bar.close) / rng)
+            recency = clamp(1.0 - (len(bars[-30:]) - 1 - idx) / 30.0)
+            sweep_best = max(sweep_best, (0.55 * depth + 0.45 * close_loc) * (0.55 + 0.45 * recency))
+    funding = flow.get("funding_rate")
+    cvd = flow.get("cvd_proxy")
+    oi_chg = flow.get("oi_change_pct")
+    if cvd is None:
+        cvd_align = 0.5
+    else:
+        cvd_align = clamp((1.0 + sign * cvd) / 2.0)
+    if funding is None:
+        funding_align = 0.5
+    else:
+        funding_align = clamp((1.0 - sign * funding / 0.0005) / 2.0)
+    price_chg = 0.0
+    if len(bars) >= 13 and bars[-13].close > 0:
+        price_chg = (bars[-1].close / bars[-13].close - 1.0) * 100.0
+    if oi_chg is None:
+        oi_align = 0.5
+    else:
+        directional_price = sign * price_chg
+        if oi_chg > 0.15:
+            oi_align = 0.85 if directional_price > 0.05 else 0.15 if directional_price < -0.05 else 0.5
+        elif oi_chg < -0.15:
+            oi_align = 0.60 if directional_price > 0.05 else 0.20 if directional_price < -0.05 else 0.5
+        else:
+            oi_align = 0.5
+    flow_raw = clamp(0.50 * cvd_align + 0.25 * funding_align + 0.25 * oi_align)
+    raw = clamp(0.60 * sweep_best + 0.40 * flow_raw)
+    return raw, {
+        "sweep_score": round(sweep_best, 3), "cvd_alignment": round(cvd_align, 3),
+        "funding_alignment": round(funding_align, 3), "oi_alignment": round(oi_align, 3),
+        "price_change_60m_pct": round(price_chg, 3),
+    }
+
+
+def _dow_kline_score(plan: Plan, states: dict[str, TimeframeState], atr5: float) -> tuple[float, dict[str, Any]]:
+    sign = 1 if plan.side == "long" else -1
+    s15, s5 = states["15m"], states["5m"]
+    dow_signal = 0
+    if len(s15.swing_highs) >= 2 and len(s15.swing_lows) >= 2:
+        hh = s15.swing_highs[-1].price > s15.swing_highs[-2].price
+        hl = s15.swing_lows[-1].price > s15.swing_lows[-2].price
+        if hh and hl:
+            dow_signal = 1
+        elif not hh and not hl:
+            dow_signal = -1
+    dow_align = clamp(0.5 + 0.5 * sign * dow_signal)
+    bars = s5.bars[-10:]
+    bulls: list[str] = []
+    bears: list[str] = []
+    for i in range(1, len(bars)):
+        cur, prev = bars[i], bars[i - 1]
+        rng = cur.high - cur.low
+        if rng <= 0:
+            continue
+        body = abs(cur.close - cur.open)
+        lower_wick = min(cur.open, cur.close) - cur.low
+        upper_wick = cur.high - max(cur.open, cur.close)
+        if cur.close > cur.open and prev.close < prev.open and cur.open <= prev.close and cur.close >= prev.open:
+            bulls.append("看涨吞没")
+        if cur.close < cur.open and prev.close > prev.open and cur.open >= prev.close and cur.close <= prev.open:
+            bears.append("看跌吞没")
+        if lower_wick >= 0.5 * rng and body <= 0.35 * rng:
+            bulls.append("锤子/长下影")
+        if upper_wick >= 0.5 * rng and body <= 0.35 * rng:
+            bears.append("射击之星/长上影")
+    if len(s5.swing_lows) >= 2 and s5.swing_lows[-1].price < s5.swing_lows[-2].price and s5.close > s5.swing_lows[-2].price:
+        bulls.append("2B底")
+    if len(s5.swing_highs) >= 2 and s5.swing_highs[-1].price > s5.swing_highs[-2].price and s5.close < s5.swing_highs[-2].price:
+        bears.append("2B顶")
+    relevant = bulls if sign > 0 else bears
+    pattern_raw = clamp(min(1.0, 0.55 + 0.15 * len(set(relevant))) if relevant else 0.20)
+    raw = clamp(0.45 * dow_align + 0.55 * pattern_raw)
+    return raw, {
+        "dow_signal": "higher-high/higher-low" if dow_signal > 0 else "lower-high/lower-low" if dow_signal < 0 else "range/mixed",
+        "dow_alignment": round(dow_align, 3), "patterns": sorted(set(relevant)),
+    }
+
+
+def score_plan(plan: Plan, states: dict[str, TimeframeState], fibs: dict[str, dict[str, Any] | None],
+               funding_rate: float, atr5: float, flow_context: dict[str, Any] | None = None) -> dict[str, int]:
+    """Seven-factor evidence score requested by the trader (total 100)."""
+    sign = 1 if plan.side == "long" else -1
+    s4, s1, s15, s5 = (states[x] for x in TFS)
+    flow = dict(flow_context or {})
+    flow["funding_rate"] = funding_rate
+    fvgs = _find_fair_value_gaps(states)
+    obs = _find_order_blocks(states)
+    hist_raw, hist_ev = _historical_wick_score(plan, states, atr5)
+    liq_raw, liq_ev = _liquidity_flow_score(plan, states, atr5, flow)
+    trend_raw = clamp((1.0 + sign * (0.60 * s4.bias + 0.40 * s1.bias)) / 2.0)
+    fvg_raw, fvg_zone = _nearest_zone_score(fvgs, plan.side, plan.entry, atr5)
+    ob_raw, ob_zone = _nearest_zone_score(obs, plan.side, plan.entry, atr5)
+    ict_raw = clamp(0.55 * fvg_raw + 0.45 * ob_raw)
+    signed_flow = 0.60 * s1.signed_volume + 0.40 * s5.signed_volume
+    volume_align = clamp((1.0 + sign * signed_flow) / 2.0)
+    if sign * s4.bias > 0.15:
+        rsi_fav = clamp(sign * (s15.rsi - 50.0) / 20.0)
+        macd_level = clamp(sign * s15.macd_hist / max(atr5 * 0.25, 1e-12))
+        hist_turn = clamp(sign * s15.macd_hist_slope / max(atr5 * 0.18, 1e-12))
+        momentum_raw = 0.50 * rsi_fav + 0.30 * macd_level + 0.20 * hist_turn
+    else:
+        rsi_fav = clamp(sign * (s15.rsi - 50.0) / 20.0) if sign < 0 else clamp((50.0 - s15.rsi) / 20.0)
+        hist_turn = clamp(sign * s15.macd_hist_slope / max(atr5 * 0.18, 1e-12))
+        momentum_raw = 0.55 * rsi_fav + 0.45 * hist_turn
+    momentum_align = clamp((1.0 + momentum_raw) / 2.0)
+    vm_raw = clamp(0.45 * volume_align + 0.55 * momentum_align)
+    dow_raw, dow_ev = _dow_kline_score(plan, states, atr5)
+    leg = fibs.get("down" if sign < 0 else "up")
+    fib_raw = 0.0
+    if leg:
+        levels = list(leg["levels"].values())[:4]
+        dist = min(abs(plan.entry - p) for p in levels)
+        fib_raw = clamp(1.0 - dist / max(0.45 * atr5, 1e-12))
+    parts = {
+        "历史转折点与针头位置": round(25.0 * hist_raw),
+        "流动性清扫与诱多诱空": round(20.0 * liq_raw),
+        "4小时及1小时趋势结构": round(15.0 * trend_raw),
+        "ICT订单块与FVG缺口": round(15.0 * ict_raw),
+        "成交量与MACD动能": round(10.0 * vm_raw),
+        "道氏理论及K线形态": round(10.0 * dow_raw),
+        "斐波那契辅助验证": round(5.0 * fib_raw),
+    }
+    plan.evidence = {
+        **hist_ev, **liq_ev,
+        "trend_alignment": round(trend_raw, 3),
+        "fvg_score": round(fvg_raw, 3), "fvg_zone": fvg_zone,
+        "ob_score": round(ob_raw, 3), "ob_zone": ob_zone,
+        "volume_alignment": round(volume_align, 3), "momentum_alignment": round(momentum_align, 3),
+        **dow_ev, "fib_score": round(fib_raw, 3),
+    }
+    return {k: int(v) for k, v in parts.items()}
 
 
 def _eight_steps(states: dict[str, TimeframeState], best: Plan, r1: Level, r2: Level, s1: Level, s2: Level, levels_above: list[Level], tick: float) -> list[tuple[str, str]]:
@@ -742,6 +982,14 @@ def analyze_symbol(
     max_loss_pct: float = 200.0,
     account_equity_usdt: float = 10_000.0,
     margin_per_trade_usdt: float = 100.0,
+    open_interest_usd: float | None = None,
+    open_interest_contracts: float | None = None,
+    oi_change_pct: float | None = None,
+    oi_window: str = "12×5m",
+    taker_buy_ratio: float | None = None,
+    cvd_proxy: float | None = None,
+    derivatives_source: str = "",
+    derivatives_note: str = "",
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
@@ -761,6 +1009,13 @@ def analyze_symbol(
         states, price, tick, r1, r2, s1, s2, fibs, funding_rate,
         risk_mode=risk_mode, min_price_stop_pct=min_price_stop_pct,
         max_price_stop_pct=max_price_stop_pct,
+        flow_context={
+            "funding_rate": funding_rate,
+            "cvd_proxy": cvd_proxy,
+            "oi_change_pct": oi_change_pct,
+            "taker_buy_ratio": taker_buy_ratio,
+            "provider": provider,
+        },
     )
     best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
 
@@ -845,5 +1100,13 @@ def analyze_symbol(
         max_loss_pct=max_loss_pct,
         account_equity_usdt=account_equity_usdt,
         margin_per_trade_usdt=margin_per_trade_usdt,
+        open_interest_usd=open_interest_usd,
+        open_interest_contracts=open_interest_contracts,
+        oi_change_pct=oi_change_pct,
+        oi_window=oi_window,
+        taker_buy_ratio=taker_buy_ratio,
+        cvd_proxy=cvd_proxy,
+        derivatives_source=derivatives_source,
+        derivatives_note=derivatives_note,
     )
     return analysis

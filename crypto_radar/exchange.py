@@ -187,6 +187,30 @@ class BinanceFutures:
         except Exception:
             return []
 
+    def derivatives_snapshot(self, symbol: str) -> dict[str, Any]:
+        """Actual OI history plus taker-flow proxy from closed Binance K-lines."""
+        rows = self.open_interest_history(symbol, period="5m", limit=12)
+        oi_usd: list[float] = []
+        oi_contracts: list[float] = []
+        for item in rows:
+            try:
+                oi_usd.append(float(item.get("sumOpenInterestValue") or 0.0))
+                oi_contracts.append(float(item.get("sumOpenInterest") or 0.0))
+            except (TypeError, ValueError):
+                continue
+        if not oi_usd or not all(x > 0 for x in oi_usd):
+            return {"source": "Binance /futures/data/openInterestHist", "open_interest_usd": None, "oi_change_pct": None}
+        return {
+            "source": "Binance /futures/data/openInterestHist (per-instrument)，CVD代理来自K线takerBuyQuote",
+            "open_interest_usd": oi_usd[-1],
+            "open_interest_contracts": oi_contracts[-1],
+            "oi_change_pct": (oi_usd[-1] / oi_usd[0] - 1.0) * 100.0 if oi_usd[0] > 0 else None,
+            "oi_window": f"{len(oi_usd)}×5m",
+            "funding_rate": None,
+            "taker_buy_ratio": None,
+            "cvd_proxy": None,
+        }
+
 
 class OKXFutures:
     """Public OKX USDT linear perpetual adapter with the same market-data surface.
@@ -359,6 +383,60 @@ class OKXFutures:
 
     def long_short_ratio(self, symbol: str, period: str = "5m", limit: int = 6) -> list[dict[str, Any]]:
         return []
+
+    def derivatives_snapshot(self, symbol: str) -> dict[str, Any]:
+        """OKX public per-instrument OI history + funding + aggregate taker flow.
+
+        Taker buy/sell volumes from OKX rubik are aggregated for all contracts
+        of the base currency rather than for a single instId; the report labels
+        this as a market-wide coin flow proxy. No liquidation heat-map data is
+        available from these public endpoints.
+        """
+        inst = self._symbol_to_inst.get(symbol)
+        if not inst:
+            return {}
+        ccy = inst.split("-", 1)[0].upper()
+        out: dict[str, Any] = {
+            "source": "OKX /public/funding-rate + /rubik/stat/contracts/open-interest-history + /rubik/stat/taker-volume",
+            "funding_rate": None,
+            "open_interest_usd": None,
+            "open_interest_contracts": None,
+            "oi_change_pct": None,
+            "oi_window": "12×5m",
+            "taker_buy_ratio": None,
+            "cvd_proxy": None,
+        }
+        try:
+            rows = self._get("/public/funding-rate", {"instId": inst})
+            if rows:
+                out["funding_rate"] = float(rows[0].get("fundingRate") or 0.0)
+        except Exception:
+            pass
+        try:
+            raw = self._get("/rubik/stat/contracts/open-interest-history", {"instId": inst, "period": "5m"})
+            rows = sorted(raw, key=lambda x: int(x[0]))[-12:]
+            oi_usd = [float(x[3]) for x in rows if len(x) >= 4 and float(x[3]) > 0]
+            oi_contracts = [float(x[1]) for x in rows if len(x) >= 2 and float(x[1]) > 0]
+            if oi_usd:
+                out["open_interest_usd"] = oi_usd[-1]
+                out["open_interest_contracts"] = oi_contracts[-1] if oi_contracts else None
+                out["oi_change_pct"] = (oi_usd[-1] / oi_usd[0] - 1.0) * 100.0 if oi_usd[0] > 0 else None
+                out["oi_window"] = f"{len(oi_usd)}×5m"
+        except Exception:
+            pass
+        try:
+            raw = self._get("/rubik/stat/taker-volume", {"ccy": ccy, "instType": "CONTRACTS", "period": "5m"})
+            rows = sorted(raw, key=lambda x: int(x[0]))[-12:]
+            buys = [float(x[1]) for x in rows if len(x) >= 3 and float(x[1]) >= 0]
+            sells = [float(x[2]) for x in rows if len(x) >= 3 and float(x[2]) >= 0]
+            total = sum(buys) + sum(sells)
+            if total > 0:
+                out["taker_buy_ratio"] = sum(buys) / total
+                out["cvd_proxy"] = (sum(buys) - sum(sells)) / total
+                out["flow_window"] = f"{len(rows)}×5m, OKX全合约按币聚合"
+        except Exception:
+            pass
+        return out
 
 
 def get_perpetual_universe(info: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, float]]:

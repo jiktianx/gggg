@@ -92,6 +92,7 @@ class Plan:
     invalidation_price: float = 0.0
     risk_cap_applied: bool = False
     risk_floor_applied: bool = False
+    evidence: dict[str, Any] = field(default_factory=dict)
 
     @property
     def stop_pct(self) -> float:
@@ -120,6 +121,7 @@ class Plan:
             "invalidation_price": self.invalidation_price,
             "risk_cap_applied": self.risk_cap_applied,
             "risk_floor_applied": self.risk_floor_applied,
+            "evidence": self.evidence,
             "level": (
                 {
                     "price": self.level.price,
@@ -171,6 +173,14 @@ class SymbolAnalysis:
     max_loss_pct: float = 200.0  # percent of margin, not percent of price
     account_equity_usdt: float = 10_000.0
     margin_per_trade_usdt: float = 100.0
+    open_interest_usd: float | None = None
+    open_interest_contracts: float | None = None
+    oi_change_pct: float | None = None
+    oi_window: str = "12×5m"
+    taker_buy_ratio: float | None = None
+    cvd_proxy: float | None = None
+    derivatives_source: str = ""
+    derivatives_note: str = ""
 
     @property
     def max_price_stop_pct(self) -> float:
@@ -228,6 +238,13 @@ class SymbolAnalysis:
             "account_equity_usdt": self.account_equity_usdt,
             "margin_per_trade_usdt": self.margin_per_trade_usdt,
             "position_management": self.position_for(best) if best else None,
+            "open_interest_usd": self.open_interest_usd,
+            "oi_change_pct": self.oi_change_pct,
+            "oi_window": self.oi_window,
+            "taker_buy_ratio": self.taker_buy_ratio,
+            "cvd_proxy": self.cvd_proxy,
+            "derivatives_source": self.derivatives_source,
+            "derivatives_note": self.derivatives_note,
         }
 
     def full_dict(self) -> dict[str, Any]:

@@ -95,6 +95,17 @@ class StrategyTests(unittest.TestCase):
                 self.assertLess(p.tp1, p.entry)
         self.assertEqual(a.score_total, sum(a.score_parts.values()))
         self.assertTrue(0 <= a.score_total <= 100)
+        expected_weights = {
+            "历史转折点与针头位置": 25, "流动性清扫与诱多诱空": 20,
+            "4小时及1小时趋势结构": 15, "ICT订单块与FVG缺口": 15,
+            "成交量与MACD动能": 10, "道氏理论及K线形态": 10, "斐波那契辅助验证": 5,
+        }
+        self.assertEqual(set(a.score_parts), set(expected_weights))
+        for key, maximum in expected_weights.items():
+            self.assertTrue(0 <= a.score_parts[key] <= maximum)
+        self.assertIn("sweep_score", a.watch.evidence)
+        self.assertIn("fvg_score", a.watch.evidence)
+        self.assertIn("funding_alignment", a.watch.evidence)
         pos = a.position_for(a.watch)
         self.assertEqual(pos["margin_per_trade_usdt"], 100.0)
         self.assertEqual(pos["notional_usdt"], 20_000.0)

@@ -8,13 +8,13 @@ from .models import Plan, SymbolAnalysis
 
 
 SCORE_MAX = {
-    "大周期趋势": 25,
-    "多周期共振": 20,
-    "裸K结构": 15,
-    "量价资金面": 15,
-    "动能判断": 10,
-    "斐波那契": 10,
-    "流动性位置": 5,
+    "历史转折点与针头位置": 25,
+    "流动性清扫与诱多诱空": 20,
+    "4小时及1小时趋势结构": 15,
+    "ICT订单块与FVG缺口": 15,
+    "成交量与MACD动能": 10,
+    "道氏理论及K线形态": 10,
+    "斐波那契辅助验证": 5,
 }
 
 
@@ -171,37 +171,64 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("")
     add(_fib_block(a))
     add("")
-    add("## 四、量价关系与交易模型评分")
+    add("## 四、资金面、技术结构证据与加权评分")
     add("")
     s4, s1, s15, s5 = (a.timeframes[x] for x in ("4h", "1h", "15m", "5m"))
-    if a.provider == "okx":
-        add(f"- **成交量：** 1H 最近3根均量 / 前20根均量 = {s1.volume_ratio:.2f}；1H 方向性成交额代理 {s1.signed_volume:+.2f}；"
-            "主动买入代理与资金费率 OKX 本轮未接入，按中性0计、不参与加分。")
-    else:
-        add(f"- **成交量：** 1H 最近3根均量 / 前20根均量 = {s1.volume_ratio:.2f}；1H 方向性成交额代理 {s1.signed_volume:+.2f}，"
-            f"主动买入占比代理 {s1.taker_imbalance:+.2f}；资金费率 {a.funding_rate * 100:+.4f}%。")
-    add(f"- **成交量（4H）：** 最近3根均量 / 前20根均量 = {s4.volume_ratio:.2f}；4H 近期方向性成交额代理 {s4.signed_volume:+.2f}。")
-    above_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_above[:2]) or "暂无"
-    below_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_below[:2]) or "暂无"
-    add(f"- **流动性：** 上方关注 {above_text}；下方关注 {below_text}。")
-    ob_up = f"{fmt_price(a.plans[2].entry, tick)}–{fmt_price(a.plans[3].entry, tick)}" if len(a.plans) >= 4 else "暂无"
-    ob_dn = f"{fmt_price(a.plans[1].entry, tick)}–{fmt_price(a.plans[0].entry, tick)}" if len(a.plans) >= 4 else "暂无"
-    add(f"- **OB订单块（近似）：** 上方潜在供给观察区 {ob_up}，下方潜在需求观察区 {ob_dn}；仅由摆动点/裸K近似，不是订单簿确认。")
-    add(f"- **裸K结构：** 15M {s15.structure_text}；5M {s5.structure_text}。")
-    if a.provider == "okx":
-        add("- **指标覆盖：** MACD、EMA20/50、RSI14、ATR14、成交量与方向性成交额已计算；OKX K线不提供 taker-buy，资金费率本轮未批量拉取，均中性填充。"
-            "未纳入订单簿深度、真实清算热力图及完整 OI 历史。")
-    else:
-        add("- **指标覆盖：** MACD、EMA20/50、RSI14、ATR14、成交量、主动买卖代理（CVD代理）与资金费率已计算；"
-            "未纳入订单簿深度、真实清算热力图及完整 OI 历史。公开K线没有逐笔方向标签，CVD 为 taker-buy 代理值。")
+    add("### 4.1 多周期与量价资金面")
     add("")
-    add("| 评分项 | 得分 |")
-    add("|---|---:|")
+    add(f"- **多周期：** 4H {s4.label}（bias {s4.bias:+.2f}，RSI14 {s4.rsi:.2f}，MACD柱 {s4.macd_hist:+.2f}）；"
+        f"1H {s1.label}（bias {s1.bias:+.2f}，RSI14 {s1.rsi:.2f}，MACD柱 {s1.macd_hist:+.2f}）；"
+        f"15M {s15.label}（bias {s15.bias:+.2f}，RSI14 {s15.rsi:.2f}）；5M {s5.label}（bias {s5.bias:+.2f}，RSI14 {s5.rsi:.2f}）。")
+    add(f"- **成交量：** 5M最近3根均量/前20根均量={s5.volume_ratio:.2f}，1H={s1.volume_ratio:.2f}，4H={s4.volume_ratio:.2f}；"
+        f"5M方向性成交额代理={s5.signed_volume:+.2f}，1H={s1.signed_volume:+.2f}。")
+    if a.cvd_proxy is not None:
+        add(f"- **主动买卖/CVD代理：** 近{a.oi_window.replace('×5m', '根5M')}主动买入占比 {a.taker_buy_ratio * 100:.2f}%，"
+            f"CVD归一化代理 {a.cvd_proxy:+.3f}（+1=全主动买入，-1=全主动卖出）。来源：{a.derivatives_source}。"
+            "注意：OKX按币种全合约聚合，不是单一合约逐笔CVD。" if a.provider == "okx" else
+            f"- **主动买卖/CVD代理：** 近{a.oi_window.replace('×5m', '根5M')}主动买入占比 {a.taker_buy_ratio * 100:.2f}%，CVD代理 {a.cvd_proxy:+.3f}。来源：{a.derivatives_source}。")
+    else:
+        add("- **主动买卖/CVD：** 本轮数据源不可得，按中性0.5分处理，不能当作真实资金流确认。")
+    if a.derivatives_source:
+        add(f"- **资金费率：** {a.funding_rate * 100:+.4f}%（当前值）；正向=多头付费，反向=空头付费。")
+    else:
+        add("- **资金费率：** 本轮未取得，按中性0.5分处理。")
+    if a.open_interest_usd is not None:
+        oi_chg = "暂无" if a.oi_change_pct is None else f"{a.oi_change_pct:+.2f}%"
+        add(f"- **OI持仓量：** 名义持仓 {a.open_interest_usd:,.0f} USD；近{a.oi_window}变化 {oi_chg}。"
+            "OI与价格同向上升通常表示新增资金；OI下降可能是平仓/去杠杆，不能单凭该指标断言方向。")
+    else:
+        add("- **OI持仓量：** 本轮数据源不可得，按中性0.5分处理。")
+    add("- **清算热力图：** 公开REST未提供真实逐档强平热力图，本报告不编造清算簇；仅用前高/前低、插针/清扫和公开OI作代理。")
+    above_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_above[:3]) or "暂无"
+    below_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_below[:3]) or "暂无"
+    add(f"- **潜在流动性池：** 上方关注 {above_text}；下方关注 {below_text}（均由摆动高低点构建，不是热力图）。")
+    add("")
+    add("### 4.2 结构证据（当前优先观察单）")
+    add("")
+    ev = best.evidence
+    add(f"- **历史转折点/针头：** 支撑/压力聚类权重 {ev.get('level_weight', 0):.2f}，总触及 {ev.get('touches', 0)} 次，"
+        f"其中长影线拒绝次数 {ev.get('wick_touches', 0)}。")
+    add(f"- **流动性清扫：** 近30根5M相对该单点的清扫/收回强度 {ev.get('sweep_score', 0):.2f}；"
+        f"主动买入对齐 {ev.get('cvd_alignment', .5):.2f}，资金费率对齐 {ev.get('funding_alignment', .5):.2f}，"
+        f"OI对齐 {ev.get('oi_alignment', .5):.2f}，近60分钟价格变化 {ev.get('price_change_60m_pct', 0):+.2f}%。")
+    fvg = ev.get("fvg_zone")
+    ob = ev.get("ob_zone")
+    fvg_text = "窗口内无未回补的匹配FVG" if not fvg else f"{fvg['tf']} {'看涨' if fvg['direction'] == 'long' else '看跌'} FVG {fmt_price(fvg['low'], tick)}–{fmt_price(fvg['high'], tick)}（距最近K线{fvg['age']}根）"
+    ob_text = "窗口内无未失效的匹配订单块" if not ob else f"{ob['tf']} {'需求' if ob['direction'] == 'long' else '供给'}订单块 {fmt_price(ob['low'], tick)}–{fmt_price(ob['high'], tick)}（形成于{ob['age']}根前）"
+    add(f"- **ICT OB/FVG：** {fvg_text}；{ob_text}。评分 FVG {ev.get('fvg_score', 0):.2f} / OB {ev.get('ob_score', 0):.2f}（0–1）。")
+    add(f"- **道氏/形态：** 摆动结构 {ev.get('dow_signal', 'n/a')}；匹配K线/2B形态：{'、'.join(ev.get('patterns', [])) or '无'}。")
+    add(f"- **量价/MACD：** 方向性成交额对齐 {ev.get('volume_alignment', .5):.2f}；MACD/RSI动能对齐 {ev.get('momentum_alignment', .5):.2f}。")
+    add(f"- **指标覆盖：** {a.derivatives_note or a.derivatives_source or '部分资金指标不可得'}。")
+    add("")
+    add("### 4.3 技术分析百分制权重")
+    add("")
+    add("| 评分项 | 得分 | 权重 |")
+    add("|---|---:|---:|")
     for key, max_points in SCORE_MAX.items():
-        add(f"| {key} | {best.score_parts.get(key, 0)}/{max_points} |")
-    add(f"| **合计** | **{a.score_total}/100 · {a.score_status}** |")
+        add(f"| {key} | {best.score_parts.get(key, 0)}/{max_points} | {max_points}% |")
+    add(f"| **合计** | **{a.score_total}/100 · {a.score_status}** | 100% |")
     add("")
-    add("> 主观技术评分，未经过历史胜率校准；只对当前已收盘数据进行规则化排序，不代表预期收益。")
+    add("> 评分严格按交易者指定的七项权重计分：历史转折点与针头25%、流动性清扫与诱多诱空20%、4H/1H趋势15%、ICT订单块与FVG15%、成交量与MACD动能10%、道氏及K线形态10%、斐波那契5%。它是规则化证据评分，不是历史胜率或收益承诺。")
     add("")
     add("## 五、四单策略参考")
     add("")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -90,6 +91,20 @@ def _run_scan_client(
         selected = selected[: max(1, max_symbols)]
 
     frames, errors = fetch_all_frames(client, selected, now_ms, limit=limit, workers=workers, progress=progress)
+    derivatives: dict[str, dict[str, Any]] = {}
+    if hasattr(client, "derivatives_snapshot"):
+        def fetch_derivatives(sym: str) -> tuple[str, dict[str, Any]]:
+            return sym, client.derivatives_snapshot(sym)
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = {pool.submit(fetch_derivatives, s): s for s in selected if s in frames}
+            for future in as_completed(futures):
+                sym = futures[future]
+                try:
+                    _, metrics = future.result()
+                    derivatives[sym] = metrics
+                except Exception as exc:
+                    errors[sym] = f"derivatives enrichment: {type(exc).__name__}: {exc}"
+        print(f"[derivatives] enriched {len(derivatives)}/{len(frames)} symbols", file=sys.stderr, flush=True)
     results: list[SymbolAnalysis] = []
     for sym in selected:
         if sym not in frames:
@@ -104,6 +119,21 @@ def _run_scan_client(
                 errors[sym] = "insufficient closed candles"
                 continue
             prem = premiums.get(sym, {})
+            dm = derivatives.get(sym, {})
+            funding = dm.get("funding_rate")
+            if funding is None:
+                funding = prem.get("lastFundingRate") or 0.0
+            # For venues with real taker-buy columns we can derive aggregate
+            # taker buy ratio and CVD from the last 12 closed 5m candles.
+            taker_ratio = dm.get("taker_buy_ratio")
+            cvd = dm.get("cvd_proxy")
+            if taker_ratio is None:
+                recent = frames[sym].get("5m", [])[-12:]
+                total = sum(b.quote_volume for b in recent)
+                if total > 0 and any(b.taker_buy_quote > 0 for b in recent):
+                    buy = sum(b.taker_buy_quote for b in recent)
+                    taker_ratio = buy / total
+                    cvd = (2.0 * buy - total) / total
             a = analyze_symbol(
                 symbol=sym,
                 base=universe[sym].get("baseAsset", sym),
@@ -112,7 +142,7 @@ def _run_scan_client(
                 tick=ticks.get(sym, 0.0),
                 quote_volume=qvol(sym),
                 price_change_pct=float(ticker.get("priceChangePercent") or 0.0),
-                funding_rate=float(prem.get("lastFundingRate") or 0.0),
+                funding_rate=float(funding or 0.0),
                 mark_price=float(prem.get("markPrice") or price),
                 min_volume=min_volume,
                 risk_mode=risk_mode,
@@ -123,6 +153,14 @@ def _run_scan_client(
                 max_loss_pct=max_loss_pct,
                 account_equity_usdt=account_equity_usdt,
                 margin_per_trade_usdt=margin_per_trade_usdt,
+                open_interest_usd=dm.get("open_interest_usd"),
+                open_interest_contracts=dm.get("open_interest_contracts"),
+                oi_change_pct=dm.get("oi_change_pct"),
+                oi_window=str(dm.get("oi_window") or "12×5m"),
+                taker_buy_ratio=taker_ratio,
+                cvd_proxy=cvd,
+                derivatives_source=str(dm.get("source") or ""),
+                derivatives_note="OKX主动买卖量按币种全合约聚合，不是单一instId逐笔；无公开清算热力图" if getattr(client, "provider", "") == "okx" else "CVD由K线takerBuyQuote计算；OI为该合约官方历史",
             )
             results.append(a)
         except Exception as exc:
@@ -130,7 +168,7 @@ def _run_scan_client(
 
     eligible = [x for x in results if x.eligible]
     rank_pool = eligible if eligible else results
-    ranked = sorted(rank_pool, key=lambda x: (x.score_total, x.score_parts.get("大周期趋势", 0), x.quote_volume), reverse=True)
+    ranked = sorted(rank_pool, key=lambda x: (x.score_total, x.score_parts.get("4小时及1小时趋势结构", 0), x.quote_volume), reverse=True)
     # If explicit symbols were supplied, put a valid plan first even when the
     # liquidity filter would normally exclude it from the global ranking.
     if symbols and results:
@@ -157,13 +195,13 @@ def _run_scan_client(
         "limit": limit,
         "timeframes": TIMEFRAMES,
         "score_weights": {
-            "大周期趋势": 25,
-            "多周期共振": 20,
-            "裸K结构": 15,
-            "量价资金面": 15,
-            "动能判断": 10,
-            "斐波那契": 10,
-            "流动性位置": 5,
+            "历史转折点与针头位置": 25,
+            "流动性清扫与诱多诱空": 20,
+            "4小时及1小时趋势结构": 15,
+            "ICT订单块与FVG缺口": 15,
+            "成交量与MACD动能": 10,
+            "道氏理论及K线形态": 10,
+            "斐波那契辅助验证": 5,
         },
         "risk_policy": {
             "leverage_source": leverage_source,
@@ -190,6 +228,12 @@ def _run_scan_client(
             "absolute": "Stop baseline = 12 price units; clamped into the symbol's margin band; reward >= 1.5 * actual stop distance",
         }.get(risk_mode, risk_mode),
         "risk_mode": risk_mode,
+        "derivatives_coverage": {
+            "open_interest_symbols": sum(1 for a in results if a.open_interest_usd is not None),
+            "funding_nonzero_or_explicit": sum(1 for a in results if a.derivatives_source),
+            "cvd_proxy_symbols": sum(1 for a in results if a.cvd_proxy is not None),
+            "liquidation_heatmap": "unavailable from public exchange REST; no fabricated values",
+        },
         "errors": errors,
         "note": "Research-only rule-based technical scan. No order execution. Not a win-rate model.",
     }
@@ -323,7 +367,8 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
     with all_plans_csv.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow([
-            "symbol", "price", "score", "status", "plan_no", "kind", "side",
+            "symbol", "price", "score", "status", "funding_rate", "open_interest_usd",
+            "oi_change_pct", "taker_buy_ratio", "cvd_proxy", "plan_no", "kind", "side",
             "entry", "stop", "take_profit", "stop_pct", "risk_reward",
             "reward_pct", "leverage", "leverage_source", "margin_loss_pct", "margin_gain_pct",
             "min_loss_pct_margin", "max_loss_pct_margin", "min_price_stop_pct",
@@ -336,6 +381,8 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
                 position = analysis.position_for(plan)
                 writer.writerow([
                     analysis.symbol, analysis.price, analysis.score_total, analysis.score_status,
+                    analysis.funding_rate, analysis.open_interest_usd, analysis.oi_change_pct,
+                    analysis.taker_buy_ratio, analysis.cvd_proxy,
                     plan.order_no, plan.kind, plan.side, plan.entry, plan.stop, plan.tp1,
                     f"{plan.stop_pct:.4f}", f"{plan.rr1:.4f}", f"{plan.return1_pct:.4f}",
                     analysis.leverage, analysis.leverage_source,
