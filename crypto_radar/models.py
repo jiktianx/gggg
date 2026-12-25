@@ -77,17 +77,12 @@ class Plan:
     entry: float
     stop: float
     tp1: float
-    tp2: float
     stop_distance: float
     tp1_distance: float
-    tp2_distance: float
     stop_points: float
     tp1_points: float
-    tp2_points: float
     rr1: float
-    rr2: float
     return1_pct: float
-    return2_pct: float
     trigger: str
     thesis: str
     countertrend: bool
@@ -97,6 +92,11 @@ class Plan:
     level: Level | None = None
     checks: list[str] = field(default_factory=list)
     invalidation_price: float = 0.0
+    risk_cap_applied: bool = False
+
+    @property
+    def stop_pct(self) -> float:
+        return self.stop_distance / self.entry * 100.0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -106,17 +106,13 @@ class Plan:
             "entry": self.entry,
             "stop": self.stop,
             "tp1": self.tp1,
-            "tp2": self.tp2,
             "stop_distance": self.stop_distance,
             "tp1_distance": self.tp1_distance,
-            "tp2_distance": self.tp2_distance,
             "stop_points": self.stop_points,
             "tp1_points": self.tp1_points,
-            "tp2_points": self.tp2_points,
             "rr1": round(self.rr1, 3),
-            "rr2": round(self.rr2, 3),
+            "stop_pct": round(self.stop_pct, 4),
             "return1_pct": round(self.return1_pct, 3),
-            "return2_pct": round(self.return2_pct, 3),
             "trigger": self.trigger,
             "thesis": self.thesis,
             "countertrend": self.countertrend,
@@ -125,6 +121,7 @@ class Plan:
             "score_parts": self.score_parts,
             "checks": self.checks,
             "invalidation_price": self.invalidation_price,
+            "risk_cap_applied": self.risk_cap_applied,
             "level": (
                 {
                     "price": self.level.price,
@@ -170,6 +167,7 @@ class SymbolAnalysis:
     scanner_note: str = ""
     risk_mode: str = "atr"
     provider: str = "binance"
+    max_loss_pct: float = 2.0
 
     def compact_dict(self) -> dict[str, Any]:
         best = self.watch or (self.plans[0] if self.plans else None)
@@ -239,6 +237,7 @@ class SymbolAnalysis:
                 "invalidation_price": best.invalidation_price if best else None,
                 "scenario": self.scenario,
                 "eligible": self.eligible,
+                "max_loss_pct": self.max_loss_pct,
                 "exclusion_reason": self.exclusion_reason,
                 "invalid_plans": self.invalid_plans,
                 "scanner_note": self.scanner_note,

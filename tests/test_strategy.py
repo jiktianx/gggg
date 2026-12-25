@@ -12,7 +12,7 @@ from crypto_radar.analysis import (
 from crypto_radar.models import Candle
 
 
-def synthetic_frames(symbol_price=100.0):
+def synthetic_frames(symbol_price=100.0, vol=0.006):
     """Deterministic oscillating uptrend; no network and no future data."""
     frames = {}
     step_minutes = {"4h": 240, "1h": 60, "15m": 15, "5m": 1}
@@ -21,7 +21,7 @@ def synthetic_frames(symbol_price=100.0):
         step_ms = step_minutes[tf] * 60_000
         for i in range(100):
             # A gentle upward drift with cycles so pivot detection has swings.
-            base = symbol_price * (1.0 + 0.002 * i + 0.006 * math.sin(i / 4.5))
+            base = symbol_price * (1.0 + 0.002 * i + vol * math.sin(i / 4.5))
             o = base
             c = base * (1.0 + 0.0008)
             h = max(o, c) * 1.003
@@ -71,24 +71,42 @@ class StrategyTests(unittest.TestCase):
         self.assertIsNotNone(a.watch)
         for p in a.plans:
             self.assertEqual(p.stop_points, 12.0)
-            self.assertEqual(p.tp1_points, 20.0)
-            self.assertEqual(p.tp2_points, 25.0)
+            self.assertEqual(p.tp1_points, 14.4)
             self.assertGreater(p.stop_distance, 0)
             self.assertGreater(p.tp1_distance, p.stop_distance)
-            self.assertGreater(p.tp2_distance, p.tp1_distance)
-            self.assertAlmostEqual(p.rr1, 20 / 12, delta=0.06)
-            self.assertAlmostEqual(p.rr2, 25 / 12, delta=0.08)
+            self.assertAlmostEqual(p.rr1, 1.2, delta=0.03)
+            self.assertLessEqual(p.stop_pct, a.max_loss_pct + 1e-9)
+            self.assertFalse(hasattr(p, "tp2"))
             # directional geometry
             if p.side == "long":
                 self.assertLess(p.stop, p.entry)
                 self.assertGreater(p.tp1, p.entry)
-                self.assertGreater(p.tp2, p.tp1)
             else:
                 self.assertGreater(p.stop, p.entry)
                 self.assertLess(p.tp1, p.entry)
-                self.assertLess(p.tp2, p.tp1)
         self.assertEqual(a.score_total, sum(a.score_parts.values()))
         self.assertTrue(0 <= a.score_total <= 100)
+
+    def test_max_loss_cap_compresses_volatile_coin(self):
+        frames = synthetic_frames(vol=0.25)
+        a = analyze_symbol(
+            "VOLATILEUSDT", "VOLATILE", frames,
+            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0, max_loss_pct=2.0,
+        )
+        self.assertTrue(any(p.risk_cap_applied for p in a.plans))
+        for p in a.plans:
+            self.assertLessEqual(p.stop_pct, 2.0 + 1e-9)
+            self.assertAlmostEqual(p.rr1, 1.2, delta=0.03)
+
+    def test_custom_loss_cap(self):
+        frames = synthetic_frames(vol=0.05)
+        a = analyze_symbol(
+            "CAPUSDT", "CAP", frames,
+            float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0, max_loss_pct=0.5,
+        )
+        for p in a.plans:
+            self.assertLessEqual(p.stop_pct, 0.5 + 1e-9)
+            self.assertAlmostEqual(p.rr1, 1.2, delta=0.04)
 
     def test_full_dict_is_json_serializable(self):
         import json
@@ -111,4 +129,3 @@ class StrategyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

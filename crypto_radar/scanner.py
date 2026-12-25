@@ -42,6 +42,7 @@ def _run_scan_client(
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
+    max_loss_pct: float = 2.0,
     progress: Progress | None = None,
 ) -> ScanResult:
     progress = progress or _default_progress
@@ -97,6 +98,7 @@ def _run_scan_client(
                 min_volume=min_volume,
                 risk_mode=risk_mode,
                 provider=getattr(client, "provider", "binance"),
+                max_loss_pct=max_loss_pct,
             )
             results.append(a)
         except Exception as exc:
@@ -136,11 +138,14 @@ def _run_scan_client(
             "斐波那契": 10,
             "流动性位置": 5,
         },
-        "risk_points": {"stop": 12, "tp1": 20, "tp2": 25},
+        "risk_policy": {
+            "max_loss_pct": max_loss_pct,
+            "take_profit_rr": 1.2,
+        },
         "point_mode": {
-            "atr": "ATR-normalised: one standard point = ATR14(5m) / 12",
-            "percent": "Percent-normalised: stop distance = entry price * 0.53%; standard points still 12/20/25",
-            "absolute": "Literal quote points: stop distance = 12 price units; TPs = 20/25 price units",
+            "atr": "Stop baseline = ATR14(5m); capped at max_loss_pct of this plan's entry; take profit = 1.2 * actual stop distance",
+            "percent": "Stop baseline = entry price * 0.53%; capped at max_loss_pct; take profit = 1.2 * actual stop distance",
+            "absolute": "Stop baseline = 12 price units; capped at max_loss_pct; take profit = 1.2 * actual stop distance",
         }.get(risk_mode, risk_mode),
         "risk_mode": risk_mode,
         "errors": errors,
@@ -159,6 +164,7 @@ def run_scan(
     workers: int = 6,
     max_symbols: int | None = None,
     risk_mode: str = "atr",
+    max_loss_pct: float = 2.0,
     progress: Progress | None = None,
 ) -> ScanResult:
     """Scan using Binance, OKX, or automatic Binance→OKX fallback.
@@ -190,6 +196,7 @@ def run_scan(
                 workers=workers,
                 max_symbols=max_symbols,
                 risk_mode=risk_mode,
+                max_loss_pct=max_loss_pct,
                 progress=progress,
             )
             if reasons:

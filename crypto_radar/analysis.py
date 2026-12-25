@@ -376,21 +376,20 @@ def _build_plans(
     fibs: dict[str, dict[str, Any] | None],
     funding_rate: float,
     risk_mode: str = "atr",
+    max_loss_pct: float = 2.0,
 ) -> list[Plan]:
     atr5 = states["5m"].atr
     if risk_mode == "percent":
         # The supplied ETH review used 12 quote points at ~2260, about 0.53%.
-        stop_distance = round_to_tick(max(price * 0.0053, tick * 3), tick, "nearest")
+        base_stop_distance = max(price * 0.0053, tick * 3)
     elif risk_mode == "absolute":
         # Literal price points. Only meaningful when the asset's price scale
         # matches the user's instrument (for example an ETH review).
-        stop_distance = round_to_tick(max(12.0, tick * 3), tick, "nearest")
+        base_stop_distance = max(12.0, tick * 3)
     else:
-        stop_distance = round_to_tick(max(atr5, tick * 3), tick, "nearest")
-    if stop_distance <= 0:
-        stop_distance = tick * 3
-    tp1_distance = round_to_tick(stop_distance * 20.0 / 12.0, tick, "nearest")
-    tp2_distance = round_to_tick(stop_distance * 25.0 / 12.0, tick, "nearest")
+        base_stop_distance = max(atr5, tick * 3)
+    if base_stop_distance <= 0:
+        base_stop_distance = tick * 3
     htf = states["4h"]
     specs = [
         (1, "回踩确认多", "long", s1, "近端支撑"),
@@ -410,21 +409,27 @@ def _build_plans(
             low_sources=list(raw_level.low_sources),
         )
         entry = level.price
+        # Hard risk cap: per-plan price stop distance may never exceed the
+        # configured percentage of that plan's own entry price (default 2.00%).
+        # Round DOWN to the tick so the cap is never breached by rounding up.
+        cap_distance = entry * max_loss_pct / 100.0
+        risk_cap_applied = base_stop_distance > cap_distance
+        stop_distance = round_to_tick(min(base_stop_distance, cap_distance), tick, "down")
+        if stop_distance <= 0:
+            stop_distance = tick
+        # Round the reward distance UP to the tick so coarse price steps can
+        # never turn the promised 1:1.2 into a ratio below 1:1.2.
+        tp1_distance = round_to_tick(stop_distance * 1.2, tick, "up")
         if side == "long":
             stop = round_to_tick(entry - stop_distance, tick)
             tp1 = round_to_tick(entry + tp1_distance, tick)
-            tp2 = round_to_tick(entry + tp2_distance, tick)
         else:
             stop = round_to_tick(entry + stop_distance, tick)
             tp1 = round_to_tick(entry - tp1_distance, tick)
-            tp2 = round_to_tick(entry - tp2_distance, tick)
         actual_risk = abs(entry - stop) or stop_distance
         actual_tp1 = abs(tp1 - entry)
-        actual_tp2 = abs(tp2 - entry)
         rr1 = actual_tp1 / actual_risk
-        rr2 = actual_tp2 / actual_risk
         ret1 = actual_tp1 / entry * 100.0
-        ret2 = actual_tp2 / entry * 100.0
         source_text = _level_label(level, fallback + "（ATR投影）")
         invalidation_price = round_to_tick(entry - sign * stop_distance * 0.5, tick)
         if kind == "回踩确认多":
@@ -465,23 +470,19 @@ def _build_plans(
             entry=entry,
             stop=stop,
             tp1=tp1,
-            tp2=tp2,
             stop_distance=actual_risk,
             tp1_distance=actual_tp1,
-            tp2_distance=actual_tp2,
             stop_points=12.0,
-            tp1_points=20.0,
-            tp2_points=25.0,
+            tp1_points=14.4,
             rr1=rr1,
-            rr2=rr2,
             return1_pct=ret1,
-            return2_pct=ret2,
             trigger=trigger,
             thesis=thesis,
             countertrend=countertrend,
             priority=priority,
             level=level if level.sources else None,
             invalidation_price=invalidation_price,
+            risk_cap_applied=risk_cap_applied,
         )
         plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5)
         plan.score = sum(plan.score_parts.values())
@@ -632,7 +633,7 @@ def _primary_direction(states: dict[str, TimeframeState], best: Plan) -> str:
     return "区间等待方向"
 
 
-def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int) -> list[tuple[str, str]]:
+def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tick: float, score: int, max_loss_pct: float = 2.0) -> list[tuple[str, str]]:
     s4, s1, s15 = states["4h"], states["1h"], states["15m"]
     short = best.side == "short"
     if s4.bias <= -0.25:
@@ -645,7 +646,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         bull = f"小周期仍有反弹空间，上方先看 {fmt_price(best.entry, tick)} 附近压力"
         bear = f"关注 {fmt_price(best.entry, tick)} 附近诱多反转与冲高回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追空，等待 {best.kind} 触发"
-        risk = f"单笔风险固定为12标准点，触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"单笔止损幅度≤{max_loss_pct:.2f}%，盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     else:
         bull = f"关注 {fmt_price(best.entry, tick)} 附近承接与止跌反转结构"
@@ -654,7 +655,7 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
         else:
             bear = f"大周期仍有压制，反弹至 {fmt_price(best.entry, tick)} 附近需防再次回落"
         trader = f"不在 {fmt_price(price, tick)} 中间位置追多，等待 {best.kind} 触发"
-        risk = f"单笔风险固定为12标准点，触发前不追价；评分 {score}/100 仅为技术筛选"
+        risk = f"单笔止损幅度≤{max_loss_pct:.2f}%，盈亏比1:{best.rr1:.2f}，触发前不追价；评分 {score}/100 仅为技术筛选"
         pm = f"优先观察 {best.entry:.{price_decimals(tick)}f} {best.kind}，未确认则观望"
     return [
         ("TA技术分析师", ta),
@@ -671,11 +672,10 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
     entry = fmt_price(best.entry, tick)
     inv = fmt_price(best.invalidation_price, tick)
     tp1 = fmt_price(best.tp1, tick)
-    tp2 = fmt_price(best.tp2, tick)
     if best.side == "short":
         main = (
-            f"主情景（{best.kind}）：价格反抽 {entry} 附近，出现扫流动性/假突破后回落，先看 {tp1}，"
-            f"有效跌破后延伸看 {tp2}。"
+            f"主情景（{best.kind}）：价格反抽 {entry} 附近，出现扫流动性/假突破后回落，"
+            f"按 1:1.2 盈亏比看目标 {tp1}。"
         )
         alt = (
             f"备选情景（突破延续）：15分钟收盘站稳 {inv} 上方，则该空单逻辑失效，取消观察；"
@@ -683,8 +683,8 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
         )
     else:
         main = (
-            f"主情景（{best.kind}）：价格回踩 {entry} 附近，出现止跌收回后反弹，先看 {tp1}，"
-            f"延续则看 {tp2}。"
+            f"主情景（{best.kind}）：价格回踩 {entry} 附近，出现止跌收回后反弹，"
+            f"按 1:1.2 盈亏比看目标 {tp1}。"
         )
         alt = (
             f"备选情景（破位延续）：15分钟收盘跌破 {inv} 下方，则该多单逻辑失效，取消观察；"
@@ -695,7 +695,6 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
            "    B -->|\"未到 / 无确认\"| W[\"观望，不追单\"]\n" \
            f"    B -->|\"触发确认\"| M[\"主情景：{best.kind}\"]\n" \
            f"    M --> T1[\"TP1 {tp1}\"]\n" \
-           f"    M --> T2[\"TP2 {tp2}\"]\n" \
            f"    B -->|\"结构反向突破\"| X[\"逻辑失效：取消观察\"]\n" \
            "```\n\n" + main + "\n\n" + alt
 
@@ -713,6 +712,7 @@ def analyze_symbol(
     min_volume: float = 1_000_000.0,
     risk_mode: str = "atr",
     provider: str = "binance",
+    max_loss_pct: float = 2.0,
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
@@ -722,7 +722,10 @@ def analyze_symbol(
     all_levels, above, below = build_levels(states, price, atr5)
     r1, r2, s1, s2 = _actionable_levels(above, below, price, atr5, tick)
     fibs = find_fib_legs(states)
-    plans = _build_plans(states, price, tick, r1, r2, s1, s2, fibs, funding_rate, risk_mode=risk_mode)
+    plans = _build_plans(
+        states, price, tick, r1, r2, s1, s2, fibs, funding_rate,
+        risk_mode=risk_mode, max_loss_pct=max_loss_pct,
+    )
     best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
 
     # Make sure a short is above the live price and a long below it. If a
@@ -751,7 +754,7 @@ def analyze_symbol(
     operation = f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
     # Put strongest/most relevant resistance in the high-timeframe label.
-    roles = _role_table(states, best, price, tick, total)
+    roles = _role_table(states, best, price, tick, total, max_loss_pct)
 
     # Narrative sentence, deliberately constrained to measurements.
     if states["4h"].bias < -0.2 and states["1h"].bias > 0.05:
@@ -800,5 +803,6 @@ def analyze_symbol(
         scanner_note="基于已收盘K线的规则化扫描；不含订单簿、清算热力图，未使用未来K线。",
         risk_mode=risk_mode,
         provider=provider,
+        max_loss_pct=max_loss_pct,
     )
     return analysis

@@ -203,23 +203,25 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("## 五、四单策略参考")
     add("")
     if a.risk_mode == "percent":
-        scale_text = "每个标准点按“参考入场价×0.53%÷12”折算；百分比风控固定，但不同币种的价格点数不同。"
+        scale_text = "止损基准取该单入场价的0.53%。"
     elif a.risk_mode == "absolute":
-        scale_text = "每个标准点是1个报价单位：止损固定12个价格单位、止盈20/25个价格单位；该模式只适合价格尺度与模板接近的标的，不建议直接用于全市场小币种。"
+        scale_text = "止损基准为12个报价单位（仅适合与ETH价格尺度相近的标的）。"
     else:
-        scale_text = "每个标准点 = 5分钟 ATR14 ÷ 12，价格距离随币种波动率自适应；它是风险点数，不是所有币种通用的固定 USDT 数值。"
-    add("统一采用**单点确认模式**：止损 **12标准点**、止盈 **20–25标准点**。"
+        scale_text = "止损基准取该币种5分钟 ATR14，随各自波动率调整。"
+    add(f"统一采用**单点确认模式**：每个方案都按**自身入场价**计算止损和止盈；**单笔止损幅度不超过 {a.max_loss_pct:.2f}%**，"
+        "**止盈距离 = 止损距离 × 1.2，盈亏比固定校验为 1:1.2**。"
         + scale_text
-        + "本报告保留四单观察方案，只有模型评分最高且满足评优条件的一单会成为最终优先观察单。")
+        + "若基准止损距离超过上限，则压缩到上限后再计算止盈；价格按各自交易所的最小报价单位取整。"
+        "本报告保留四单观察方案，只有模型评分最高且满足评优条件的一单会成为最终优先观察单。")
     add("")
     for plan in a.plans:
         add(f"### 第{'一' if plan.order_no == 1 else '二' if plan.order_no == 2 else '三' if plan.order_no == 3 else '四'}单｜{a.symbol} {plan.kind}")
         add("")
         add(f"**方向：** {_side_cn(plan.side)}　**模型分：** {plan.score}/100　**类型：** {plan.priority}  ")
         add(f"**参考入场：** **{fmt_price(plan.entry, tick)}**  ")
-        add(f"**预设止损：** {fmt_price(plan.stop, tick)}（{plan.stop_points:.0f}标准点，价格距离 {fmt_price(plan.stop_distance, tick)}，约 {plan.stop_distance / plan.entry * 100:.2f}%）  ")
-        add(f"**第一止盈：** {fmt_price(plan.tp1, tick)}（价格距离 {fmt_price(plan.tp1_distance, tick)}，未杠杆收益率 {plan.return1_pct:.2f}%，盈亏比 1:{plan.rr1:.2f}）  ")
-        add(f"**第二止盈：** {fmt_price(plan.tp2, tick)}（价格距离 {fmt_price(plan.tp2_distance, tick)}，未杠杆收益率 {plan.return2_pct:.2f}%，盈亏比 1:{plan.rr2:.2f}）")
+        cap_note = "，已按最大止损上限压缩" if plan.risk_cap_applied else ""
+        add(f"**预设止损：** {fmt_price(plan.stop, tick)}（价格距离 {fmt_price(plan.stop_distance, tick)}，止损幅度 {plan.stop_pct:.2f}%{cap_note}）  ")
+        add(f"**止盈目标：** {fmt_price(plan.tp1, tick)}（价格距离 {fmt_price(plan.tp1_distance, tick)}，未杠杆收益率 {plan.return1_pct:.2f}%，盈亏比 1:{plan.rr1:.2f}）")
         add("")
         add(f"**入场逻辑：** {plan.thesis}  ")
         add(f"**触发条件：** {plan.trigger}")
@@ -229,11 +231,11 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
         add("")
     add("### 四单理论价格收益率")
     add("")
-    add("| 策略 | 单点入场 | TP1 | 理论收益率 | TP2 | 理论收益率 |")
-    add("|---|---:|---:|---:|---:|---:|")
+    add("| 策略 | 单点入场 | 止损 | 止盈 | 止损幅度 | 盈亏比 | 未杠杆收益率 |")
+    add("|---|---:|---:|---:|---:|---:|---:|")
     for plan in a.plans:
         side = "多" if plan.side == "long" else "空"
-        add(f"| {fmt_price(plan.entry, tick)}{side} | {fmt_price(plan.entry, tick)} | {fmt_price(plan.tp1, tick)} | {plan.return1_pct:.2f}% | {fmt_price(plan.tp2, tick)} | {plan.return2_pct:.2f}% |")
+        add(f"| {fmt_price(plan.entry, tick)}{side} | {fmt_price(plan.entry, tick)} | {fmt_price(plan.stop, tick)} | {fmt_price(plan.tp1, tick)} | {plan.stop_pct:.2f}% | 1:{plan.rr1:.2f} | {plan.return1_pct:.2f}% |")
     add("")
     add("以上为**未乘杠杆、未计手续费、滑点及资金费率**的理论价格收益率；止盈止损均基于单点参考价，不是成交保证。")
     add("")
@@ -261,9 +263,9 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add(f"| 方向 | {_side_cn(best.side)} |")
     add(f"| 参考入场 | {fmt_price(best.entry, tick)} |")
     add(f"| 预设止损 | {fmt_price(best.stop, tick)} |")
-    add(f"| 第一止盈 | {fmt_price(best.tp1, tick)} |")
-    add(f"| 第二止盈 | {fmt_price(best.tp2, tick)} |")
-    add(f"| 盈亏比 | 1:{best.rr1:.2f} / 1:{best.rr2:.2f} |")
+    add(f"| 止盈目标 | {fmt_price(best.tp1, tick)} |")
+    add(f"| 最大止损幅度 | {best.stop_pct:.2f}%（上限 {a.max_loss_pct:.2f}%） |")
+    add(f"| 盈亏比 | 1:{best.rr1:.2f} |")
     add(f"| 模型评分 | {a.score_total}/100 · {a.score_status} |")
     add(f"| 单点性质 | {best.priority} |")
     add("")
@@ -276,7 +278,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("")
     verb = "追空" if best.side == "short" else "追多"
     add(f"**最终判断：** 现在 **{fmt_price(a.price, tick)}** 先观望，等待 **{fmt_price(best.entry, tick)} {best.kind}** 的确认信号，"
-        f"比在中间位置直接{verb}更符合固定点数风控。未到单点、未确认、盈亏比不足，均视为机会无效。")
+        f"比在中间位置直接{verb}更符合固定比例风控。未到单点、未确认或盈亏比不足1:1.2，均视为机会无效。")
     add("")
     add("---")
     add("")
@@ -308,8 +310,8 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
         f"【{heading}｜仅研究，不构成交易建议】\n"
         f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
         f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
-        f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}｜TP1 {fmt_price(p.tp1, tick)}｜TP2 {fmt_price(p.tp2, tick)}\n"
-        f"盈亏比 1:{p.rr1:.2f} / 1:{p.rr2:.2f}；仓位与杠杆未计算\n"
+        f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}（止损幅度{p.stop_pct:.2f}%）｜止盈 {fmt_price(p.tp1, tick)}\n"
+        f"盈亏比 1:{p.rr1:.2f}；最大止损幅度≤{a.max_loss_pct:.2f}%；仓位与杠杆未计算\n"
         f"触发条件：{p.trigger}\n"
         f"失效条件：{a.invalidation_text}\n"
         f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"

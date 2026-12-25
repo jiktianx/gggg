@@ -28,6 +28,13 @@ def _nonnegative_float(text: str) -> float:
     return value
 
 
+def _positive_float(text: str) -> float:
+    value = float(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be > 0")
+    return value
+
+
 def _duration(text: str) -> float:
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", text.lower())
     if not m:
@@ -47,6 +54,8 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-symbols", type=_positive_int, default=None, help="按24h成交额从高到低只扫描前N个（调试用）")
     p.add_argument("--risk-mode", choices=["atr", "percent", "absolute"], default="atr",
                    help="标准点定义：atr=1点=5mATR/12（默认，适配全市场）；percent=止损固定约0.53%%；absolute=裸12个报价单位（仅适合与ETH价格尺度相近的标的）")
+    p.add_argument("--max-loss-pct", type=_positive_float, default=2.0,
+                   help="单笔止损距离占该单入场价的上限百分比（默认2.0，即2.00%%）；所有方案强制遵守")
     p.add_argument("--output-dir", default="reports", help="报告输出目录（默认./reports）")
     p.add_argument("--notify", choices=["none", "telegram"], default="none", help="可选通知渠道；telegram需设置环境变量")
     p.add_argument("--alert-min-score", type=int, default=60, help="watch/notify模式下达到该分数才推送（默认60）")
@@ -83,6 +92,7 @@ def _scan_once(args: argparse.Namespace) -> int:
             workers=args.workers,
             max_symbols=args.max_symbols,
             risk_mode=args.risk_mode,
+            max_loss_pct=args.max_loss_pct,
         )
     except (ExchangeError, ValueError) as exc:
         print(f"扫描失败：{exc}", file=sys.stderr)

@@ -37,6 +37,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(md.count("确认模式"), 1)
         self.assertNotIn("NaN", md)
         self.assertIn("未乘杠杆", md)
+        self.assertNotIn("第二止盈", md)
+        self.assertIn("盈亏比固定校验为 1:1.2", md)
 
 
 if __name__ == "__main__":
