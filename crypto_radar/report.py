@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 
 from .analysis import fmt_price, price_decimals
+from .aicoin import selected_summary
 from .models import Plan, SymbolAnalysis
 from .v2 import render_v2_panel
 
@@ -144,6 +145,15 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("**评分定位：** 任一分数都是规则匹配度，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
     add("")
     lines.extend(render_v2_panel(leaderboard, meta))
+    ai_items = [x for x in leaderboard if getattr(x, "aicoin", None)]
+    if ai_items:
+        add("## AiCoin清算热力图证据（公开页面关键清算档）")
+        add("")
+        add("> 来源为AiCoin公开`/liquidation-heatmap`页面的真实SSR关键档，不是编造的清算簇，也不冒充完整时间×价格矩阵。只作风险背景，不进入雷达评分。")
+        add("")
+        for item in ai_items[:5]:
+            add(f"- **{item.symbol}**：{selected_summary(item.aicoin)}")
+        add("")
     add("## 一、当前行情综合研判")
     add("")
     add("| 项目 | 自动分析结果 |")
@@ -358,6 +368,11 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add(f"| 模型评分 | {a.score_total}/100 · {a.score_status} |")
     add(f"| 单点性质 | {best.priority} |")
     add(f"| 4H方向闸门 | {'通过' if best.gate_passed else '硬否决：' + '；'.join(best.gate_reasons)} |")
+    add(f"| V2硬时序 | 阶段{best.sequence_stage}：{best.sequence_msg or '未评估'} |")
+    add(f"| 目标前结构空间 | {'通过：TP1前无同向阻挡' if best.structural_target_ok else '硬否决：TP1前存在反向结构位'} |")
+    add(f"| 入场距现价 | {best.entry_distance_r:.2f}R（要求≥0.25R） |")
+    if getattr(a, "aicoin", None):
+        add(f"| AiCoin清算证据 | {_md_cell(selected_summary(a.aicoin))} |")
     add("")
     if best.gate_passed:
         add("#### 入场条件")
@@ -428,7 +443,8 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
         f"止损预计亏损 {a.position_for(p)['stop_loss_usdt']:,.2f} USDT（账户 -{a.position_for(p)['account_loss_pct']:.2f}%）；止盈预计盈利 {a.position_for(p)['take_profit_usdt']:,.2f} USDT（账户 +{a.position_for(p)['account_gain_pct']:.2f}%）\n"
         f"触发条件：{p.trigger}\n"
         f"失效条件：{a.invalidation_text}\n"
-        f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"
+        + (f"AiCoin清算：{selected_summary(a.aicoin)}\n" if getattr(a, "aicoin", None) else "")
+        + f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"
     )
 
 

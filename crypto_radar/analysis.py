@@ -7,6 +7,7 @@ from typing import Any
 
 from .indicators import atr, clamp, ema, macd, mean as avg, rsi
 from .models import Candle, Level, Plan, SwingPoint, SymbolAnalysis, TimeframeState
+from .v2 import radar_sequence_stage
 
 
 TFS = ["4h", "1h", "15m", "5m"]
@@ -480,12 +481,13 @@ def _build_plans(
             )
             thesis = f"{source_text}形成的高位压力，叠加前高流动性清扫后的诱多反转预期。"
         direction_score = sign * htf.bias
-        countertrend = direction_score <= -0.15
-        trend_aligned = direction_score >= 0.15
+        countertrend = direction_score < 0
+        ema_aligned = (htf.close > htf.ema20 > htf.ema50) if sign > 0 else (htf.close < htf.ema20 < htf.ema50)
+        trend_aligned = direction_score >= 0.38 and ema_aligned
         if countertrend:
             priority = "逆4小时趋势，硬否决（仅保留为复盘候选）"
         elif not trend_aligned:
-            priority = "4小时震荡/方向未明确，硬否决（不推送）"
+            priority = "4H趋势强度不足或均线未同向，硬否决（不推送）"
         else:
             priority = "顺4小时趋势，优先跟踪"
         plan = Plan(
@@ -511,7 +513,7 @@ def _build_plans(
             gate_passed=trend_aligned,
             gate_reasons=(
                 [] if trend_aligned else
-                ["逆4小时趋势硬否决"] if countertrend else ["4小时方向不明确（|bias|<0.15），不推送"]
+                ["逆4小时趋势硬否决"] if countertrend else ["4H趋势强度不足（需顺势bias≥0.38）或EMA未同向，不推送"]
             ),
         )
         plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5, flow_context=flow_context)
@@ -1070,6 +1072,63 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
            "```\n\n" + main + "\n\n" + alt
 
 
+def _apply_hard_gates(plans: list[Plan], states: dict[str, TimeframeState], all_levels: list[Level],
+                      price: float, tick: float, atr5: float) -> None:
+    """Hard gates added after the custom score: being high-scoring is not enough.
+
+    * 4H needs a strong aligned trend (bias>=0.38) AND aligned EMA stack.
+    * Entry cannot be only a hair below/above spot: gap >=0.25 stop distance.
+    * TP1 must fit before the nearest opposing pivot cluster (buffer kept).
+    * Radar candidates must pass the V2 closed-bar timing chain stage 3;
+      the stop must contain the sweep extreme plus safety buffer.
+    """
+    frames = {tf: states[tf].bars for tf in TFS}
+    buffer = max(2 * tick, 0.1 * atr5)
+    ignore = max(2 * tick, 0.05 * atr5)
+    for plan in plans:
+        sign = 1 if plan.side == "long" else -1
+        reasons = list(plan.gate_reasons)
+        plan.entry_distance_r = abs(price - plan.entry) / plan.stop_distance if plan.stop_distance > 0 else 0.0
+        if plan.entry_distance_r < 0.25:
+            reasons.append(f"入场距现价仅{plan.entry_distance_r:.2f}R（<0.25R），属于追单位置")
+        obstacles: list[Level] = []
+        if plan.side == "long":
+            obstacles = [x for x in all_levels if x.high_sources and x.weight >= 2.0
+                         and plan.entry + ignore < x.price < plan.tp1]
+            obstacles.sort(key=lambda x: x.price)
+        else:
+            obstacles = [x for x in all_levels if x.low_sources and x.weight >= 2.0
+                         and plan.tp1 < x.price < plan.entry - ignore]
+            obstacles.sort(key=lambda x: x.price, reverse=True)
+        if obstacles:
+            first = obstacles[0]
+            room = abs(first.price - plan.entry) - buffer
+            required = plan.tp1_distance
+            plan.structural_target_ok = False
+            plan.blocking_levels = [{"price": x.price, "weight": round(x.weight, 2), "touches": x.touches,
+                                     "sources": x.sources} for x in obstacles[:4]]
+            reasons.append(
+                f"TP1前存在反向结构位{first.price:g}（权重{first.weight:.1f}），"
+                f"扣除缓冲后结构空间约{room:.8g}，不足所需{required:.8g}；止盈不能穿过该阻力"
+            )
+        seq = radar_sequence_stage(frames, plan.side, plan.entry, tick, plan.stop_distance, atr5)
+        plan.sequence_stage = int(seq["stage"])
+        plan.sequence_msg = str(seq["message"])
+        plan.sequence_events = dict(seq["events"])
+        if plan.sequence_stage != 3:
+            reasons.append(f"V2硬时序未通过（阶段{plan.sequence_stage}）：{plan.sequence_msg}")
+        ext = seq.get("extreme")
+        if plan.sequence_stage >= 1 and ext is not None:
+            safety = (ext - plan.stop) * sign
+            if safety < buffer:
+                reasons.append(f"止损未包住清扫极值{ext:g}并留足安全缓冲")
+        plan.gate_reasons = list(dict.fromkeys(reasons))
+        if plan.gate_reasons:
+            plan.gate_passed = False
+        if plan.gate_passed:
+            plan.priority = "通过4H强势/结构空间/V2硬时序，仅待触发"
+
+
 def analyze_symbol(
     symbol: str,
     base: str,
@@ -1126,6 +1185,7 @@ def analyze_symbol(
             "provider": provider,
         },
     )
+    _apply_hard_gates(plans, states, all_levels, price, tick, atr5)
     best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
 
     # Make sure a short is above the live price and a long below it. If a
@@ -1142,7 +1202,7 @@ def analyze_symbol(
     # Keep all four in the analysis for display/audit, but the radar's main
     # observation and every push must pass the 4H direction gate first.
     # A high custom score can NEVER outrank/override a countertrend veto.
-    aligned_valid = [p for p in valid_plans if p.trend_aligned]
+    aligned_valid = [p for p in valid_plans if p.trend_aligned and p.gate_passed]
     ranked = sorted(aligned_valid, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry), reverse=True)
     if ranked:
         best = ranked[0]
@@ -1161,7 +1221,7 @@ def analyze_symbol(
     # selected aligned display candidate, never a vetoed higher-scoring plan.
     total = best.score
     if not best.gate_passed:
-        status = "观望·无顺势有效候选"
+        status = "观望·硬闸门未通过"
     else:
         status = "强候选·待确认" if total >= 78 else "可跟踪·待确认" if total >= 64 else "观察·待确认" if total >= 50 else "观望"
     eligible = quote_volume >= min_volume and price > 0

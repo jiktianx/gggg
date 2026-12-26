@@ -227,6 +227,23 @@ def _stamp(value_ms: int) -> str:
     return datetime.fromtimestamp(value_ms / 1000.0, TZ).strftime("%m-%d %H:%M")
 
 
+def radar_sequence_stage(
+    frames: dict[str, list[Candle]], side: str, entry: float, tick: float,
+    stop_distance: float, atr5: float,
+) -> dict[str, Any]:
+    """Apply the SAME V2 closed-bar sweep→15M reclaim→first 5M retest state
+    machine to a radar candidate, using its own entry and risk distance."""
+    bars: dict[str, list[V2Bar]] = {}
+    for tf in ORDER:
+        step = STEP_MINUTES[tf] * M
+        bars[tf] = [V2Bar(c.close_time + 1, c.open, c.high, c.low, c.close, c.volume) for c in frames[tf]]
+    ref = bars["15m"][-1].t - 30 * M
+    d = 1 if side == "long" else -1
+    tol = max(tick, min(0.25 * stop_distance, 0.35 * atr5))
+    stage, msg, ext, events = chain_stage(bars, d, entry, tol, ref)
+    return {"stage": stage, "message": msg, "extreme": ext, "events": events}
+
+
 def _validate(frames: dict[str, list[Candle]], as_of_ms: int | None) -> tuple[list[str], dict[str, int], int, int]:
     errors: list[str] = []
     counts: dict[str, int] = {tf: len(frames.get(tf, [])) for tf in ORDER}

@@ -96,6 +96,12 @@ class Plan:
     trend_aligned: bool = True
     gate_passed: bool = True
     gate_reasons: list[str] = field(default_factory=list)
+    entry_distance_r: float | None = None
+    sequence_stage: int = 0
+    sequence_msg: str = ""
+    sequence_events: dict[str, Any] = field(default_factory=dict)
+    structural_target_ok: bool = True
+    blocking_levels: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def stop_pct(self) -> float:
@@ -128,6 +134,12 @@ class Plan:
             "trend_aligned": self.trend_aligned,
             "gate_passed": self.gate_passed,
             "gate_reasons": self.gate_reasons,
+            "entry_distance_r": None if self.entry_distance_r is None else round(self.entry_distance_r, 4),
+            "sequence_stage": self.sequence_stage,
+            "sequence_msg": self.sequence_msg,
+            "sequence_events": self.sequence_events,
+            "structural_target_ok": self.structural_target_ok,
+            "blocking_levels": self.blocking_levels,
             "level": (
                 {
                     "price": self.level.price,
@@ -189,6 +201,7 @@ class SymbolAnalysis:
     derivatives_note: str = ""
     v2: dict[str, Any] | None = None
     funding_available: bool = True
+    aicoin: dict[str, Any] | None = None
 
     @property
     def max_price_stop_pct(self) -> float:
@@ -328,6 +341,7 @@ class SymbolAnalysis:
                 "invalid_plans": self.invalid_plans,
                 "scanner_note": self.scanner_note,
                 "tianci_v2": self.v2,
+                "aicoin_liquidation": self.aicoin,
             }
         )
         return out

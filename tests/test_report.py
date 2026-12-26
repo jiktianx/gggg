@@ -47,7 +47,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("止损预计亏损", md)
         self.assertNotIn("第二止盈", md)
         self.assertNotIn("1:1.2", md)
-        self.assertIn("不是天赐V2执行单", md)
+        self.assertIn("雷达本轮无顺势有效候选：观望", md)
+        self.assertIn("V2硬时序未通过", md)
         self.assertIn("二者不混用", md)
         self.assertIn("缺失项记0分", md)
 

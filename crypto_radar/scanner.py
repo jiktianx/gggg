@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .analysis import analyze_symbol
+from .aicoin import fetch_liquidation_rail
 from .exchange import (
     BinanceFutures, OKXFutures, ExchangeError, TIMEFRAMES,
     fetch_all_frames, get_perpetual_universe, normalize_timeframe_limits,
@@ -251,6 +252,32 @@ def _run_scan_client(
         explicit = sorted(results, key=lambda x: (gate_rank(x), x.score_total, x.quote_volume), reverse=True)
         ranked = explicit
 
+    # AiCoin public heatmap pages expose key liquidation rails. Enrich the
+    # current research candidates plus BTC/ETH; never let missing values block
+    # the scan and never mix one venue's liquidation amounts with another.
+    aicoin_targets: list[SymbolAnalysis] = []
+    seen_targets: set[str] = set()
+    for a in list(ranked[:10]) + [x for x in results if x.symbol in {"BTCUSDT", "ETHUSDT"}]:
+        if a.symbol not in seen_targets:
+            seen_targets.add(a.symbol); aicoin_targets.append(a)
+    if aicoin_targets and not getattr(client, "disable_external_enrichment", False):
+        def fetch_aicoin(a: SymbolAnalysis) -> tuple[SymbolAnalysis, dict[str, Any]]:
+            return a, fetch_liquidation_rail(a.symbol, preferred_venue="okx" if getattr(client, "provider", "") == "okx" else "binance")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for future in as_completed([pool.submit(fetch_aicoin, a) for a in aicoin_targets]):
+                try:
+                    a, data = future.result()
+                    a.aicoin = data
+                except Exception as exc:
+                    print(f"[aicoin] enrichment error: {type(exc).__name__}: {exc}", file=sys.stderr)
+    aicoin_coverage = {
+        "source": "AiCoin public liquidation-heatmap pages (server-rendered key liquidation rails; no API credential used)",
+        "requested": [a.symbol for a in aicoin_targets],
+        "available": [a.symbol for a in aicoin_targets if a.aicoin and a.aicoin.get("available")],
+        "missing": [a.symbol for a in aicoin_targets if not a.aicoin or not a.aicoin.get("available")],
+        "coverage_note": "仅抽取AiCoin页面公开的关键清算档（现价上下8%内各8档）；不是完整时间×价格矩阵。部分小币页面只有Hyperliquid链上数据。",
+    }
+
     cst = timezone(timedelta(hours=8))
     now_dt = datetime.fromtimestamp(now_ms / 1000.0, timezone.utc)
     candle_counts: dict[str, dict[str, float | int]] = {}
@@ -296,6 +323,7 @@ def _run_scan_client(
             "neutral": "4H方向不明确时硬否决方向单，状态为观望·无顺势有效候选。",
         },
         "tianci_v2": tianci_meta,
+        "aicoin_liquidation": aicoin_coverage,
         "risk_policy": {
             "leverage_source": leverage_source,
             "leverage_basis": "EasiCoin single-position maximum leverage (spPosMaxLeverageE2 / 100)",
@@ -439,6 +467,7 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
     v2_payload = {
         "schema_version": "1.0", "meta": result.meta,
         "tianci_v2": [a.v2 for a in v2_items],
+        "aicoin_liquidation": [a.aicoin for a in result.results if a.aicoin],
     }
     v2_markdown = render_v2_report(result.results, result.meta) if v2_items else "# 本轮未分析BTC/ETH，无V2复核\n"
 
