@@ -120,7 +120,10 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add = lines.append
     add("# 加密雷达 × 天赐体系｜联合研究报告")
     add("")
-    add(f"> **雷达自定义模型最高分观察（不是天赐V2执行单）：{a.symbol} · {best.kind} · {fmt_price(best.entry, tick)}**")
+    if best.gate_passed:
+        add(f"> **雷达自定义模型顺势观察候选（不是天赐V2执行单）：{a.symbol} · {best.kind} · {fmt_price(best.entry, tick)}**")
+    else:
+        add(f"> **雷达本轮无顺势有效候选：观望（4H方向硬否决，不推送入场计划）**")
     add(">")
     add("> 本报告由规则化多周期扫描自动生成，仅用于研究推演与复盘训练，不构成交易建议，不保证收益，不会下单。")
     add("")
@@ -333,7 +336,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("")
     add("## 八、雷达主观察方案（自定义风控；非天赐V2执行单）")
     add("")
-    add(f"### 等待确认｜{a.symbol} {fmt_price(best.entry, tick)} {best.kind}")
+    add(f"### {'等待确认' if best.gate_passed else '硬否决·仅供复盘，不推送'}｜{a.symbol} {fmt_price(best.entry, tick)} {best.kind}")
     add("")
     add("| 项目 | 数值 |")
     add("|---|---:|")
@@ -354,17 +357,26 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add(f"| 盈亏比 | 1:{best.rr1:.2f}（要求≥1:1.50） |")
     add(f"| 模型评分 | {a.score_total}/100 · {a.score_status} |")
     add(f"| 单点性质 | {best.priority} |")
+    add(f"| 4H方向闸门 | {'通过' if best.gate_passed else '硬否决：' + '；'.join(best.gate_reasons)} |")
     add("")
-    add("#### 入场条件")
-    add("")
-    for item in _trigger_bullets(best, tick):
-        add(f"- {item}")
-    add("")
-    add(f"**失效条件：** {a.invalidation_text} 硬止损仍为 {fmt_price(best.stop, tick)}；触发逻辑失效时不等待硬止损。")
-    add("")
-    verb = "追空" if best.side == "short" else "追多"
-    add(f"**最终判断：** 现在 **{fmt_price(a.price, tick)}** 先观望，等待 **{fmt_price(best.entry, tick)} {best.kind}** 的确认信号，"
-        f"比在中间位置直接{verb}更符合按币种杠杆制定的风控。未到单点、未确认、保证金止损不在区间或盈亏比不足1:1.5，均视为机会无效。")
+    if best.gate_passed:
+        add("#### 入场条件")
+        add("")
+        for item in _trigger_bullets(best, tick):
+            add(f"- {item}")
+        add("")
+        add(f"**失效条件：** {a.invalidation_text} 硬止损仍为 {fmt_price(best.stop, tick)}；触发逻辑失效时不等待硬止损。")
+        add("")
+        verb = "追空" if best.side == "short" else "追多"
+        add(f"**最终判断：** 现在 **{fmt_price(a.price, tick)}** 先观望，等待 **{fmt_price(best.entry, tick)} {best.kind}** 的确认信号，"
+            f"比在中间位置直接{verb}更符合按币种杠杆制定的风控。未到单点、未确认、保证金止损不在区间或盈亏比不足1:1.5，均视为机会无效。")
+    else:
+        add("#### 硬否决说明")
+        add("")
+        for reason in best.gate_reasons:
+            add(f"- {reason}")
+        add("")
+        add("**最终判断：** 本轮雷达没有通过4H顺势闸门的有效候选，输出观望；上方表格只是最高原始分候选的复盘记录，不是建议入场，不进入Telegram观察单推送。")
     add("")
     add("---")
     add("")
@@ -396,6 +408,14 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
     v2_prefix = ""
     if v2.get("global"):
         v2_prefix = f"【天赐V2独立复核】{v2['global'].get('conclusion', '')}\n\n"
+    if not p.gate_passed:
+        return (
+            v2_prefix + f"【{heading}｜4H方向硬否决，本轮观望】\n"
+            f"{a.symbol} 雷达最高原始分候选 {p.kind}（{a.score_total}/100）不通过4H顺势闸门。\n"
+            f"硬否决原因：{'；'.join(p.gate_reasons) or '4H方向未明确'}。\n"
+            f"本轮不提供入场价、止损止盈或仓位建议，也不把逆势候选列为最优观察。\n"
+            f"数据时间：{meta.get('now_cst', '')}"
+        )
     return (
         v2_prefix + f"【{heading}｜仅研究，不构成交易建议】\n"
         f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"

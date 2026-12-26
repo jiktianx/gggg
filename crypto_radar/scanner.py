@@ -240,11 +240,12 @@ def _run_scan_client(
 
     eligible = [x for x in results if x.eligible]
     rank_pool = eligible if eligible else results
-    ranked = sorted(rank_pool, key=lambda x: (x.score_total, x.score_parts.get("4小时及1小时趋势结构", 0), x.quote_volume), reverse=True)
+    gate_rank = lambda x: bool(x.watch and x.watch.gate_passed)
+    ranked = sorted(rank_pool, key=lambda x: (gate_rank(x), x.score_total, x.score_parts.get("4小时及1小时趋势结构", 0), x.quote_volume), reverse=True)
     # If explicit symbols were supplied, put a valid plan first even when the
     # liquidity filter would normally exclude it from the global ranking.
     if symbols and results:
-        explicit = sorted(results, key=lambda x: (x.score_total, x.quote_volume), reverse=True)
+        explicit = sorted(results, key=lambda x: (gate_rank(x), x.score_total, x.quote_volume), reverse=True)
         ranked = explicit
 
     cst = timezone(timedelta(hours=8))
@@ -285,6 +286,11 @@ def _run_scan_client(
             "成交量与MACD动能": 10,
             "道氏理论及K线形态": 10,
             "斐波那契辅助验证": 5,
+        },
+        "radar_direction_gate": {
+            "rule": "Only plans aligned with the 4H bias (sign-adjusted |bias| >= 0.15) may be the radar's main observation or enter push ranking.",
+            "countertrend": "硬否决，高分也不能当选；仍保留在四候选中仅作复盘，不推送入场计划。",
+            "neutral": "4H方向不明确时硬否决方向单，状态为观望·无顺势有效候选。",
         },
         "tianci_v2": tianci_meta,
         "risk_policy": {

@@ -93,6 +93,9 @@ class Plan:
     risk_cap_applied: bool = False
     risk_floor_applied: bool = False
     evidence: dict[str, Any] = field(default_factory=dict)
+    trend_aligned: bool = True
+    gate_passed: bool = True
+    gate_reasons: list[str] = field(default_factory=list)
 
     @property
     def stop_pct(self) -> float:
@@ -122,6 +125,9 @@ class Plan:
             "risk_cap_applied": self.risk_cap_applied,
             "risk_floor_applied": self.risk_floor_applied,
             "evidence": self.evidence,
+            "trend_aligned": self.trend_aligned,
+            "gate_passed": self.gate_passed,
+            "gate_reasons": self.gate_reasons,
             "level": (
                 {
                     "price": self.level.price,

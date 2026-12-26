@@ -479,11 +479,13 @@ def _build_plans(
                 f"{fmt_price(level.price, tick)}，形成 2B 假突破，15 分钟二次反抽受阻才考虑。"
             )
             thesis = f"{source_text}形成的高位压力，叠加前高流动性清扫后的诱多反转预期。"
-        countertrend = sign * htf.bias < -0.15
+        direction_score = sign * htf.bias
+        countertrend = direction_score <= -0.15
+        trend_aligned = direction_score >= 0.15
         if countertrend:
-            priority = "逆4小时趋势，优先级较低"
-        elif abs(htf.bias) < 0.15:
-            priority = "4小时震荡，按条件单处理"
+            priority = "逆4小时趋势，硬否决（仅保留为复盘候选）"
+        elif not trend_aligned:
+            priority = "4小时震荡/方向未明确，硬否决（不推送）"
         else:
             priority = "顺4小时趋势，优先跟踪"
         plan = Plan(
@@ -505,6 +507,12 @@ def _build_plans(
             invalidation_price=invalidation_price,
             risk_cap_applied=risk_cap_applied,
             risk_floor_applied=risk_floor_applied,
+            trend_aligned=trend_aligned,
+            gate_passed=trend_aligned,
+            gate_reasons=(
+                [] if trend_aligned else
+                ["逆4小时趋势硬否决"] if countertrend else ["4小时方向不明确（|bias|<0.15），不推送"]
+            ),
         )
         plan.score_parts = score_plan(plan, states, fibs, funding_rate, atr5, flow_context=flow_context)
         plan.score = sum(plan.score_parts.values())
@@ -1131,19 +1139,38 @@ def analyze_symbol(
             invalid.append(f"{p.kind}：入场位{p.entry}已不在现价下方，视为错过，不追多")
         else:
             valid_plans.append(p)
-    # Keep all four in the analysis for display, but only valid plans are ranked.
-    ranked = sorted(valid_plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry), reverse=True)
-    best = ranked[0] if ranked else best
+    # Keep all four in the analysis for display/audit, but the radar's main
+    # observation and every push must pass the 4H direction gate first.
+    # A high custom score can NEVER outrank/override a countertrend veto.
+    aligned_valid = [p for p in valid_plans if p.trend_aligned]
+    ranked = sorted(aligned_valid, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry), reverse=True)
+    if ranked:
+        best = ranked[0]
+    else:
+        aligned_display = [p for p in plans if p.trend_aligned]
+        best = max(aligned_display or plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
+        best.gate_passed = False
+        if not best.trend_aligned:
+            best.gate_reasons = list(dict.fromkeys(best.gate_reasons + ["逆4小时趋势硬否决" if best.countertrend else "4小时方向不明确（|bias|<0.15），不推送"]))
+        elif best not in valid_plans:
+            best.gate_reasons = list(dict.fromkeys(best.gate_reasons + ["顺势候选的入场位已错过，不追单"]))
     for p in plans:
         if p.score == 0 and p not in valid_plans:
             p.priority = "点位已错过，不追单"
-    # Update non-best scores remain as computed. Status applies to the selected best.
+    # Scores of the other candidates remain as computed. Status describes the
+    # selected aligned display candidate, never a vetoed higher-scoring plan.
     total = best.score
-    status = "强候选·待确认" if total >= 78 else "可跟踪·待确认" if total >= 64 else "观察·待确认" if total >= 50 else "观望"
+    if not best.gate_passed:
+        status = "观望·无顺势有效候选"
+    else:
+        status = "强候选·待确认" if total >= 78 else "可跟踪·待确认" if total >= 64 else "观察·待确认" if total >= 50 else "观望"
     eligible = quote_volume >= min_volume and price > 0
     exclusion = "" if eligible else f"24h成交额 {quote_volume:,.0f} USDT 低于筛选门槛 {min_volume:,.0f}"
     primary = _primary_direction(states, best)
-    operation = f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
+    operation = (
+        f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
+        if best.gate_passed else "观望，4H方向硬否决候选不入场、不推送"
+    )
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
     # Put strongest/most relevant resistance in the high-timeframe label.
     roles = _role_table(states, best, price, tick, total, leverage, min_loss_pct, max_loss_pct, min_price_stop_pct, max_price_stop_pct, account_equity_usdt, margin_per_trade_usdt)
@@ -1157,13 +1184,22 @@ def analyze_symbol(
         first = "大小周期方向基本一致"
     else:
         first = "大小周期方向暂时分化"
-    narrative = (
-        f"{first}；4小时结构尚未给出无条件反转信号。15分钟位于"
-        f"{fmt_price(states['15m'].range_low, tick)}—{fmt_price(states['15m'].range_high, tick)} 区间，"
-        f"当前区间位置约 {states['15m'].range_pos * 100:.0f}%。按顺大势、逆小势原则，"
-        f"优先等待 {best.entry:.{price_decimals(tick)}f} 的 {best.kind} 单点确认，而不是在中间价追单。"
+    if best.gate_passed:
+        narrative = (
+            f"{first}；4小时结构尚未给出无条件反转信号。15分钟位于"
+            f"{fmt_price(states['15m'].range_low, tick)}—{fmt_price(states['15m'].range_high, tick)} 区间，"
+            f"当前区间位置约 {states['15m'].range_pos * 100:.0f}%。按顺大势、逆小势原则，"
+            f"优先等待 {best.entry:.{price_decimals(tick)}f} 的 {best.kind} 单点确认，而不是在中间价追单。"
+        )
+    else:
+        narrative = (
+            f"{first}；4H方向硬否决：{'；'.join(best.gate_reasons)}。"
+            "本轮雷达不选单、不推送入场位；四大候选只作复盘对照。"
+        )
+    scenario = (
+        _scenario_text(states, best, r1, r2, s1, s2, tick, price)
+        if best.gate_passed else "本轮最高雷达候选被硬否决，仅作复盘证据，不生成交易情景或推送。"
     )
-    scenario = _scenario_text(states, best, r1, r2, s1, s2, tick, price)
     analysis = SymbolAnalysis(
         symbol=symbol,
         base=base,
@@ -1181,7 +1217,10 @@ def analyze_symbol(
         operation=operation,
         watch=best,
         fib=fibs,
-        invalidation_text=f"15分钟收盘{'站上' if best.side == 'short' else '跌破'} {fmt_price(best.invalidation_price, tick)} 则逻辑失效，取消该方案，不立即反手。",
+        invalidation_text=(
+            f"15分钟收盘{'站上' if best.side == 'short' else '跌破'} {fmt_price(best.invalidation_price, tick)} 则逻辑失效，取消该方案，不立即反手。"
+            if best.gate_passed else "该候选已被硬否决：本轮不提供入场价、止损止盈计划或推送。"
+        ),
         narrative=narrative,
         eight_steps=eight,
         score_parts=best.score_parts,
