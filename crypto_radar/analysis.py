@@ -1221,10 +1221,7 @@ def analyze_symbol(
     # Scores of the other candidates remain as computed. Status describes the
     # selected aligned display candidate, never a vetoed higher-scoring plan.
     total = best.score
-    if not best.gate_passed:
-        status = "观望·硬闸门未通过"
-    else:
-        status = "强候选·待确认" if total >= 78 else "可跟踪·待确认" if total >= 64 else "观察·待确认" if total >= 50 else "观望"
+    status = "强候选·待确认" if total >= 78 else "可跟踪·待确认" if total >= 64 else "观察·待确认" if total >= 50 else "观望"
     eligible = quote_volume >= min_volume and price > 0
     exclusion = "" if eligible else f"24h成交额 {quote_volume:,.0f} USDT 低于筛选门槛 {min_volume:,.0f}"
     primary = _primary_direction(states, best)
