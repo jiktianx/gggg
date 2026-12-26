@@ -1211,7 +1211,8 @@ def analyze_symbol(
         best = max(aligned_display or plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
         best.gate_passed = False
         if not best.trend_aligned:
-            best.gate_reasons = list(dict.fromkeys(best.gate_reasons + ["逆4小时趋势硬否决" if best.countertrend else "4小时方向不明确（|bias|<0.15），不推送"]))
+            extra = "逆4小时趋势硬否决" if best.countertrend else "4H趋势强度不足（需顺势bias≥0.38）或EMA未同向，不推送"
+            best.gate_reasons = list(dict.fromkeys(best.gate_reasons + [extra]))
         elif best not in valid_plans:
             best.gate_reasons = list(dict.fromkeys(best.gate_reasons + ["顺势候选的入场位已错过，不追单"]))
     for p in plans:

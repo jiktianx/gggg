@@ -93,6 +93,12 @@ def selected_summary(data: dict[str, Any] | None) -> str:
     s = data["selected"]
     up = s["above_short_liquidation"][:2]
     down = s["below_long_liquidation"][:2]
-    fmt = lambda xs: "、".join(f"{x['low']:g}–{x['high']:g}（${x['usd']/1e6:.2f}M）" for x in xs) or "无"
+    def money(value: float) -> str:
+        if value >= 1_000_000:
+            return f"${value / 1_000_000:.2f}M"
+        if value >= 1_000:
+            return f"${value / 1_000:.1f}K"
+        return f"${value:,.0f}"
+    fmt = lambda xs: "、".join(f"{x['low']:g}–{x['high']:g}（{money(x['usd'])}）" for x in xs) or "无"
     return (f"AiCoin {s['scope']}：上方空单清算重点 {fmt(up)}；下方多单清算重点 {fmt(down)}。"
             f"源venue={s['venue']}，页面价{s['price']:g}；{data['note']}")

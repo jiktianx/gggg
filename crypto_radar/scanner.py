@@ -478,6 +478,7 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         "leaderboard_top50": [x.compact_dict() for x in result.ranked[:50]],
         "top_details": [x.full_dict() for x in result.ranked[:10]],
         "tianci_v2": [a.v2 for a in v2_items],
+        "aicoin_liquidation": [a.aicoin for a in result.results if a.aicoin],
     }
     best_payload = {
         "schema_version": "1.0",
