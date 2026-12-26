@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -17,6 +18,9 @@ from .exchange import (
 from .leverage import LeverageBook, load_easicoin_leverage
 from .models import SymbolAnalysis
 from .report import best_order_message, render_markdown
+from .v2 import (
+    V2_RULES, V2_THRESHOLD, V2_WEIGHTS, evaluate_tianci_v2, render_v2_report,
+)
 
 
 Progress = Callable[[int, int, str], None]
@@ -124,14 +128,23 @@ def _run_scan_client(
                 continue
             prem = premiums.get(sym, {})
             dm = derivatives.get(sym, {})
-            funding = dm.get("funding_rate")
-            if funding is None:
-                funding = prem.get("lastFundingRate") or 0.0
+            funding_optional = dm.get("funding_rate")
+            if funding_optional is None:
+                funding_optional = prem.get("lastFundingRate")
+            try:
+                funding_optional = float(funding_optional) if funding_optional is not None else None
+                if funding_optional is not None and not math.isfinite(funding_optional):
+                    funding_optional = None
+            except (TypeError, ValueError):
+                funding_optional = None
+            funding = float(funding_optional or 0.0)
             # For venues with real taker-buy columns we can derive aggregate
             # taker buy ratio and CVD from the last 12 closed 5m candles.
             taker_ratio = dm.get("taker_buy_ratio")
             cvd = dm.get("cvd_proxy")
-            if taker_ratio is None:
+            # OKX candles deliberately carry no real taker-buy column. Never
+            # turn the placeholder half-volume into a synthetic flow score.
+            if taker_ratio is None and getattr(client, "provider", "") != "okx":
                 recent = frames[sym].get("5m", [])[-12:]
                 total = sum(b.quote_volume for b in recent)
                 if total > 0 and any(b.taker_buy_quote > 0 for b in recent):
@@ -165,10 +178,65 @@ def _run_scan_client(
                 cvd_proxy=cvd,
                 derivatives_source=str(dm.get("source") or ""),
                 derivatives_note="OKX主动买卖量按币种全合约聚合，不是单一instId逐笔；无公开清算热力图" if getattr(client, "provider", "") == "okx" else "CVD由K线takerBuyQuote计算；OI为该合约官方历史",
+                funding_available=funding_optional is not None,
             )
+            if sym in {"BTCUSDT", "ETHUSDT"}:
+                try:
+                    a.v2 = evaluate_tianci_v2(
+                        symbol=sym, base=sym.removesuffix("USDT"),
+                        frames={tf: frames[sym][tf] for tf in TIMEFRAMES},
+                        funding_rate=funding_optional, as_of_ms=now_ms,
+                        provider=getattr(client, "provider", ""),
+                    )
+                except Exception as exc:
+                    a.v2 = {
+                        "engine": "天赐交易体系·完整版1模式 V2规则复核", "symbol": sym,
+                        "valid": False, "qualified": False, "errors": [f"{type(exc).__name__}: {exc}"],
+                        "conclusion": "复核层异常，观望；不能将雷达分代替V2分。",
+                    }
             results.append(a)
         except Exception as exc:
             errors[sym] = f"{type(exc).__name__}: {exc}"
+
+    # V2 works as an independent sidecar. It never reuses radar's custom
+    # scores or ATR stop band, and only a valid closed-bar qualified row can
+    # enter the BTC+ETH V2 global selection.
+    v2_analyses = [a for a in results if a.v2 and a.v2.get("valid")]
+    v2_qualified = [a for a in v2_analyses if a.v2.get("qualified") and a.v2.get("selected")]
+    v2_winner: SymbolAnalysis | None = None
+    if v2_qualified:
+        v2_winner = max(v2_qualified, key=lambda a: (
+            a.v2["selected"]["score"], -a.v2["selected"].get("distance_in_sl", float("inf")),
+        ))
+    if v2_winner:
+        wr = v2_winner.v2["selected"]
+        v2_global = (
+            f"闭合K线通过：{v2_winner.symbol} {wr['name']} {wr['entry']}；"
+            "仍须实时守卫、费用与强平核验，不是已触发实盘指令。"
+        )
+    else:
+        v2_global = "观望｜参与复核的BTC/ETH均未通过全部V2硬条件。"
+    for a in results:
+        if a.v2:
+            a.v2["global"] = {
+                "selected_symbol": v2_winner.symbol if v2_winner else None,
+                "qualified_symbols": [x.symbol for x in v2_qualified],
+                "conclusion": v2_global,
+                "max_one_plan": True,
+            }
+    tianci_meta = {
+        "engine": "天赐交易体系·完整版1模式 V2规则复核（用户K线定制适配版）",
+        "independent_from_radar_score": True, "threshold": V2_THRESHOLD,
+        "weights": V2_WEIGHTS, "rules": V2_RULES,
+        "data_policy": "用户最新定制4H100/1H150/15M200/5M250根已收盘K线；原始V2最低每周期120根，4H100属用户覆盖，故称适配版。",
+        "original_v2_min_bars": {"4h": 120, "1h": 120, "15m": 120, "5m": 120},
+        "reviewed_symbols": [a.symbol for a in results if a.v2],
+        "global": {
+            "selected_symbol": v2_winner.symbol if v2_winner else None,
+            "qualified_symbols": [x.symbol for x in v2_qualified],
+            "conclusion": v2_global, "max_one_plan": True,
+        },
+    }
 
     eligible = [x for x in results if x.eligible]
     rank_pool = eligible if eligible else results
@@ -218,6 +286,7 @@ def _run_scan_client(
             "道氏理论及K线形态": 10,
             "斐波那契辅助验证": 5,
         },
+        "tianci_v2": tianci_meta,
         "risk_policy": {
             "leverage_source": leverage_source,
             "leverage_basis": "EasiCoin single-position maximum leverage (spPosMaxLeverageE2 / 100)",
@@ -355,6 +424,14 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
     all_plans_csv = out / "all_plans.csv"
     stamp_md = out / f"scan_{stamp}.md"
     stamp_json = out / f"scan_{stamp}.json"
+    v2_md = out / "tianci_v2.md"
+    v2_json = out / "tianci_v2.json"
+    v2_items = [a for a in result.results if a.v2]
+    v2_payload = {
+        "schema_version": "1.0", "meta": result.meta,
+        "tianci_v2": [a.v2 for a in v2_items],
+    }
+    v2_markdown = render_v2_report(result.results, result.meta) if v2_items else "# 本轮未分析BTC/ETH，无V2复核\n"
 
     payload = {
         "schema_version": "1.0",
@@ -362,6 +439,7 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         "best_order": best.full_dict(),
         "leaderboard_top50": [x.compact_dict() for x in result.ranked[:50]],
         "top_details": [x.full_dict() for x in result.ranked[:10]],
+        "tianci_v2": [a.v2 for a in v2_items],
     }
     best_payload = {
         "schema_version": "1.0",
@@ -375,6 +453,8 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         (best_txt, best_order_message(best, result.meta)),
         (stamp_md, md),
         (stamp_json, json.dumps(payload, ensure_ascii=False, indent=2)),
+        (v2_md, v2_markdown),
+        (v2_json, json.dumps(v2_payload, ensure_ascii=False, indent=2)),
     ):
         path.write_text(text, encoding="utf-8")
     # Every analyzed coin gets all four conditional long/short plans with its
@@ -425,6 +505,8 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         "all_plans": all_plans_csv,
         "timestamped_markdown": stamp_md,
         "timestamped_json": stamp_json,
+        "tianci_v2_markdown": v2_md,
+        "tianci_v2_json": v2_json,
     }
 
 

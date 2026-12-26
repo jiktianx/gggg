@@ -21,7 +21,7 @@ class ReportTests(unittest.TestCase):
         }
         md = render_markdown(a, meta, [a])
         for heading in [
-            "# 开单分析｜完整版1模式",
+            "# 加密雷达 × 天赐体系｜联合研究报告",
             "## 一、当前行情综合研判",
             "## 二、多周期结构分析",
             "## 三、关键支撑压力与斐波那契",
@@ -29,7 +29,7 @@ class ReportTests(unittest.TestCase):
             "## 五、四单策略参考",
             "## 六、行情走势推演图",
             "## 七、TradingAgents 风格多角色决策",
-            "## 八、最终主策略",
+            "## 八、雷达主观察方案（自定义风控；非天赐V2执行单）",
             "不构成交易建议",
         ]:
             self.assertIn(heading, md)
@@ -47,6 +47,9 @@ class ReportTests(unittest.TestCase):
         self.assertIn("止损预计亏损", md)
         self.assertNotIn("第二止盈", md)
         self.assertNotIn("1:1.2", md)
+        self.assertIn("不是天赐V2执行单", md)
+        self.assertIn("二者不混用", md)
+        self.assertIn("缺失项记0分", md)
 
 
 if __name__ == "__main__":

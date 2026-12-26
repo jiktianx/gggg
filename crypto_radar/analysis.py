@@ -687,18 +687,20 @@ def _liquidity_flow_score(plan: Plan, states: dict[str, TimeframeState], atr5: f
     cvd = flow.get("cvd_proxy")
     oi_chg = flow.get("oi_change_pct")
     if cvd is None:
-        cvd_align = 0.5
+        # V2 data-quality principle: an unavailable flow metric earns zero
+        # alignment credit, never a made-up neutral half point.
+        cvd_align = 0.0
     else:
         cvd_align = clamp((1.0 + sign * cvd) / 2.0, 0.0, 1.0)
-    if funding is None:
-        funding_align = 0.5
+    if funding is None or flow.get("funding_available") is False:
+        funding_align = 0.0
     else:
         funding_align = clamp((1.0 - sign * funding / 0.0005) / 2.0, 0.0, 1.0)
     price_chg = 0.0
     if len(bars) >= 13 and bars[-13].close > 0:
         price_chg = (bars[-1].close / bars[-13].close - 1.0) * 100.0
     if oi_chg is None:
-        oi_align = 0.5
+        oi_align = 0.0
     else:
         directional_price = sign * price_chg
         if oi_chg > 0.15:
@@ -1087,6 +1089,7 @@ def analyze_symbol(
     cvd_proxy: float | None = None,
     derivatives_source: str = "",
     derivatives_note: str = "",
+    funding_available: bool | None = None,
 ) -> SymbolAnalysis:
     if price <= 0 or tick <= 0:
         raise ValueError("price and tick must be positive")
@@ -1108,6 +1111,7 @@ def analyze_symbol(
         max_price_stop_pct=max_price_stop_pct,
         flow_context={
             "funding_rate": funding_rate,
+            "funding_available": funding_available,
             "cvd_proxy": cvd_proxy,
             "oi_change_pct": oi_change_pct,
             "taker_buy_ratio": taker_buy_ratio,
@@ -1205,5 +1209,6 @@ def analyze_symbol(
         cvd_proxy=cvd_proxy,
         derivatives_source=derivatives_source,
         derivatives_note=derivatives_note,
+        funding_available=funding_available is not False,
     )
     return analysis

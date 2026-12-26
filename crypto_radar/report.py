@@ -5,6 +5,7 @@ from typing import Any
 
 from .analysis import fmt_price, price_decimals
 from .models import Plan, SymbolAnalysis
+from .v2 import render_v2_panel
 
 
 SCORE_MAX = {
@@ -117,9 +118,9 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     now_utc = meta.get("now_utc", "")
     lines: list[str] = []
     add = lines.append
-    add("# 开单分析｜完整版1模式")
+    add("# 加密雷达 × 天赐体系｜联合研究报告")
     add("")
-    add(f"> **模型最优观察单：{a.symbol} · {best.kind} · {fmt_price(best.entry, tick)}**")
+    add(f"> **雷达自定义模型最高分观察（不是天赐V2执行单）：{a.symbol} · {best.kind} · {fmt_price(best.entry, tick)}**")
     add(">")
     add("> 本报告由规则化多周期扫描自动生成，仅用于研究推演与复盘训练，不构成交易建议，不保证收益，不会下单。")
     add("")
@@ -135,8 +136,11 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
         old_limit = meta.get("limit", 100)
         kline_limits = {tf: old_limit for tf in ("4h", "1h", "15m", "5m")}
     add(f"**K线口径：** 4H最多 {kline_limits['4h']} 根、1H最多 {kline_limits['1h']} 根、15M最多 {kline_limits['15m']} 根、5M最多 {kline_limits['5m']} 根；仅使用已收盘K线，不引用未来数据。  ")
-    add("**评分定位：** 本报告是技术面自动排序，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
+    add("**口径分工：** 雷达分沿用用户定制的七项评分、逐币EasiCoin杠杆、保证金风险带与1.5R观察计划；"
+        "天赐V2固定规则分、四阶段时序、硬否决和固定R另在独立复核层计算，二者不混用。")
+    add("**评分定位：** 任一分数都是规则匹配度，不是胜率模型，不是 TradingAgents 官方结论；角色表为本地规则化模拟。")
     add("")
+    lines.extend(render_v2_panel(leaderboard, meta))
     add("## 一、当前行情综合研判")
     add("")
     add("| 项目 | 自动分析结果 |")
@@ -191,17 +195,17 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
             "注意：OKX按币种全合约聚合，不是单一合约逐笔CVD。" if a.provider == "okx" else
             f"- **主动买卖/CVD代理：** 近{a.oi_window.replace('×5m', '根5M')}主动买入占比 {a.taker_buy_ratio * 100:.2f}%，CVD代理 {a.cvd_proxy:+.3f}。来源：{a.derivatives_source}。")
     else:
-        add("- **主动买卖/CVD：** 本轮数据源不可得，按中性0.5分处理，不能当作真实资金流确认。")
-    if a.derivatives_source:
+        add("- **主动买卖/CVD：** 本轮数据源不可得，缺失项记0分，不用合成50%数据冒充真实资金流。")
+    if a.funding_available and a.derivatives_source:
         add(f"- **资金费率：** {a.funding_rate * 100:+.4f}%（当前值）；正向=多头付费，反向=空头付费。")
     else:
-        add("- **资金费率：** 本轮未取得，按中性0.5分处理。")
+        add("- **资金费率：** 本轮未取得或已过期，缺失项记0分，不猜测方向。")
     if a.open_interest_usd is not None:
         oi_chg = "暂无" if a.oi_change_pct is None else f"{a.oi_change_pct:+.2f}%"
         add(f"- **OI持仓量：** 名义持仓 {a.open_interest_usd:,.0f} USD；近{a.oi_window}变化 {oi_chg}。"
             "OI与价格同向上升通常表示新增资金；OI下降可能是平仓/去杠杆，不能单凭该指标断言方向。")
     else:
-        add("- **OI持仓量：** 本轮数据源不可得，按中性0.5分处理。")
+        add("- **OI持仓量：** 本轮数据源不可得，缺失项记0分，不把未知当成真实零值。")
     add("- **清算热力图：** 公开REST未提供真实逐档强平热力图，本报告不编造清算簇；仅用前高/前低、插针/清扫和公开OI作代理。")
     above_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_above[:3]) or "暂无"
     below_text = " / ".join(fmt_price(l.price, tick) for l in a.levels_below[:3]) or "暂无"
@@ -327,7 +331,7 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     add("")
     add("> 说明：以上角色是本地规则生成的多视角摘要，便于按固定模板阅读；并未调用 TradingAgents 官方框架或外部大模型。")
     add("")
-    add("## 八、最终主策略")
+    add("## 八、雷达主观察方案（自定义风控；非天赐V2执行单）")
     add("")
     add(f"### 等待确认｜{a.symbol} {fmt_price(best.entry, tick)} {best.kind}")
     add("")
@@ -383,13 +387,17 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
     return "\n".join(lines)
 
 
-def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "全市场模型评分最高观察单") -> str:
+def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "加密雷达自定义模型最高分观察（非V2执行单）") -> str:
     p = a.watch
     if p is None:
         return "本轮无有效候选单，输出观望。"
     tick = a.tick_size
+    v2 = meta.get("tianci_v2") or {}
+    v2_prefix = ""
+    if v2.get("global"):
+        v2_prefix = f"【天赐V2独立复核】{v2['global'].get('conclusion', '')}\n\n"
     return (
-        f"【{heading}｜仅研究，不构成交易建议】\n"
+        v2_prefix + f"【{heading}｜仅研究，不构成交易建议】\n"
         f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
         f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
         f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}（价格-{p.stop_pct:.2f}%）｜止盈 {fmt_price(p.tp1, tick)}（价格+{p.return1_pct:.2f}%）\n"

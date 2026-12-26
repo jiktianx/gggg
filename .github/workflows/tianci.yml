@@ -142,7 +142,10 @@ jobs:
               rows=fetch(BN+"/futures/data/openInterestHist",symbol=sym+"USDT",period="5m",limit=12)
               data={int(r["timestamp"]):float(r["sumOpenInterest"]) for r in rows if int(r["timestamp"])<=cut}
               end=max(data)
-              if cut-end<=5*M and data[end]>0 and data[end-30*M]>0:
+              # Price contribution is measured on cut-30M..cut. Require OI to
+              # end at the same closed-bar boundary; a stale OI endpoint is
+              # missing data (zero points), never a mismatched-window score.
+              if end==cut and data[end]>0 and data[end-30*M]>0:
                   rate=data[end]/data[end-30*M]-1
                   if math.isfinite(rate): return rate
               return None
@@ -252,29 +255,36 @@ jobs:
               return None
 
           def chain(bars,d,v,tol,ref):
-              # 先扫前高/前低，再由15M收回，最后一根5M独立回测并拒绝
+              # 从最近30分钟窗口内的首次清扫起算整段15M清扫；极值必须覆盖
+              # 从首扫到收回的每一根15M（含收回K线的下/上影），不能只取最后
+              # 一根扫单K。收回后沿同一轮计划检查5M首复测，后续再次扫v不能
+              # 重置“首复测已过”的历史，否则会追回已经错过的入场。
               b5=bars["5M"]
               last=b5[-1]
               def edge(b): return b.l if d==1 else b.h
               def reject(b): return (b.c-v)*d>0 and (b.c-b.o)*d>0
               recent=[b for b in bars["15M"] if b.t>ref]
-              swept=[b for b in recent if (edge(b)-v)*d<0]
-              if not swept: return 0,"等扫前低" if d==1 else "等扫前高",None
-              sweep=swept[-1]
-              ext=edge(sweep)
-              closed=[b for b in recent if b.t>=sweep.t and (b.c-v)*d>0]
-              if not closed: return 1,"15M未收回",ext
-              back=closed[0]
-              if any((b.c-v)*d<=0 for b in recent if b.t>back.t): return 1,"15M再次失守",ext
-              if back.t-sweep.t>15*M: return 1,"收回过慢，放弃本次2B",ext
+              start_idx=next((i for i,b in enumerate(recent) if (edge(b)-v)*d<0),None)
+              if start_idx is None: return 0,"等扫前低" if d==1 else "等扫前高",None
+              start=recent[start_idx]
+              back_idx=next((i for i in range(start_idx,len(recent)) if (recent[i].c-v)*d>0),None)
+              if back_idx is None:
+                  ext=min(edge(b)*d for b in recent[start_idx:])*d
+                  return 1,"15M未收回",ext
+              episode=recent[start_idx:back_idx+1]
+              ext=min(edge(b)*d for b in episode)*d
+              back=recent[back_idx]
+              if back.t-start.t>15*M: return 1,"收回过慢，放弃本次2B",ext
+              if any((b.c-v)*d<=0 for b in recent[back_idx+1:]): return 1,"15M再次失守",ext
               if last.t<=back.t: return 2,"已收回，等独立5M复测",ext
               after=[b for b in b5 if b.t>back.t]
               if any((edge(b)-ext)*d<=0 or (b.c-v)*d<=0 for b in after):
                   return 2,"复测破位，取消",ext
-              if any(abs(edge(b)-v)<=tol and reject(b) for b in after[:-1]):
-                  return 2,"首个复测已过，不追",ext
-              if abs(edge(last)-v)>tol or not reject(last): return 2,"等5M回测收拒绝K",ext
-              return 3,"2B收回＋5M复测通过",ext
+              for b in after:
+                  if abs(edge(b)-v)<=tol and reject(b):
+                      if b.t!=last.t: return 2,"首个复测已过，不追",ext
+                      return 3,"2B收回＋5M复测通过",ext
+              return 2,"等5M回测收拒绝K",ext
 
           def evaluate(s,data,threshold):
               bars=data["bars"]
@@ -318,7 +328,8 @@ jobs:
                       if hour["trend"]==-d and hour["align"]==-d: why.append("1H反向延续")
                       if stage!=3: why.append(msg)
                       if stage==3:
-                          swept_at=max(x.t for x in bars["15M"] if x.t>ref and (x.l<v if d==1 else x.h>v))
+                          # 用首次清扫时刻起算；不能因后续再次扫单而后移基期。
+                          swept_at=next(x.t for x in bars["15M"] if x.t>ref and (x.l<v if d==1 else x.h>v))
                           if any((b.h>=tp1 if d==1 else b.l<=tp1) for b in bars["5M"] if b.t>swept_at):
                               why.append("复测前已触及TP1")
                       if ext is not None and (ext-stop)*d<max(2*tick,.1*m["atr"]): why.append("止损包不住扫单极值")
@@ -350,7 +361,7 @@ jobs:
               return (f'{r["s"]} {p(r["v"])} 确认{side(r["d"])} ｜ 止损 {p(r["stop"])}'
                       f' ｜ TP1 {p(r["tp1"])} ｜ TP2 {p(r["tp2"])}')
           def cancel_rule(r):
-              return f'15M收盘{"跌破或等于" if r["d"]==1 else "突破或等于"} {p(r["v"])}，或再触扫单极值 {p(r["ext"])}，撤销未成交计划，不反手'
+              return f'15M收盘{"跌破或等于" if r["d"]==1 else "突破或等于"} {p(r["v"])}，或再触扫单极值 {p(r["ext"])}，或已触TP1/预设止损，撤销未成交计划，不反手'
           def alert(r,cut,venue):
               sl,t1,t2,_=RULES[r["s"]]
               return (f'天赐 · 1模式｜{venue} USDT永续｜{stamp(cut)} 北京时间\n'
@@ -459,9 +470,9 @@ jobs:
               tmp.write_text(json.dumps(state),encoding="utf-8")
               tmp.replace(STATE)
               out_file("GITHUB_OUTPUT","updated=true")
-          def decision(reports,data,cut,venue,old):
-              # 锁定已通知的单一计划，期间不同时发出第二单。
-              if old and 0<=cut-old["t"]<30*M:
+          def decision(reports,data,cut,venue,old,quote=None):
+              # 30分钟冷却从实际Telegram送达时刻（sent_at）起算，旧状态回退到cut。
+              if old and 0<=now()-old.get("sent_at",old["t"])<30*M:
                   if cut<old["t"]+15*M and not old.get("closed"):
                       r=old["r"]
                       s=r["s"]
@@ -472,9 +483,14 @@ jobs:
                           d=r["d"]
                           if any((b.c-r["v"])*d<=0 for b in bs["15M"] if b.t>old["t"]):
                               reason="15M收盘失守"
-                          if any((b.l<=r["ext"] or b.h>=r["tp1"]) if d==1 else
-                                 (b.h>=r["ext"] or b.l<=r["tp1"]) for b in bs["5M"] if b.t>old["t"]):
-                              reason="再触扫单极值或已到第一目标"
+                          if any((b.l<=r["ext"] or b.h>=r["tp1"] or b.h>=r["stop"]) if d==1 else
+                                 (b.h>=r["ext"] or b.l<=r["tp1"] or b.l<=r["stop"]) for b in bs["5M"] if b.t>old["t"]):
+                              reason="再触扫单极值、TP1或预设止损"
+                      if not reason and quote is not None:
+                          # 未收盘5M只用于撤销/否决已有计划，不参与找点、评分或确认。
+                          qh,ql,_=quote
+                          if (ql<=r["ext"] or qh>=r["tp1"] or qh>=r["stop"]) if d==1 else (qh>=r["ext"] or ql<=r["tp1"] or ql<=r["stop"]):
+                              reason="未收盘5M已再触扫单极值、TP1或预设止损"
                       if reason:
                           return f'{s} {p(r["v"])} 原观察计划取消，{reason}。撤销未成交计划，不反手。',dict(old,closed=True)
                       return f'已提醒 {s} {p(r["v"])}，未成交最晚 {stamp(old["t"]+15*M)} 失效，不重复推送。',None
@@ -527,7 +543,7 @@ jobs:
               key=f"{period}-{slot}"
               due=manual or (period and state.get("slot")!=key)
               plan=state.get("plan",{})
-              locked=bool(plan and 0<=cut-plan["t"]<30*M)
+              locked=bool(plan and 0<=now()-plan.get("sent_at",plan["t"])<30*M)
               near=nearby(reports) if not (new or locked or select(reports)) and now()-cut<=150000 else None
               warning=""
               if near and os.getenv("NEAR_ALERTS","true").lower()=="true":
@@ -538,7 +554,9 @@ jobs:
               body=compose(reports,cut,src,msg,threshold) if due else (msg if new else f"天赐 · 位置预警｜{src} {stamp(cut)} 北京时间")
               if warning: body+="\n\n"+warning
               telegram(body)
-              if new: state["plan"]=new
+              if new:
+                  new=dict(new,sent_at=now())
+                  state["plan"]=new
               if due and period: state["slot"]=key
               if warning: state.update(near=k,near_time=cut)
               save_state(state)
@@ -622,7 +640,13 @@ jobs:
                               r["why"].append("盘中已失效或远离入场位")
                               r["ok"]=False
               if not 0<=now()-cut<5*M: raise ValueError("扫描跨越5M收盘，废弃本轮，等待重扫")
-              msg,new=decision(reports,data,cut,src,old)
+              old_quote=None
+              if old and not old.get("closed") and 0<=now()-old.get("sent_at",old["t"])<30*M and old.get("venue")==src:
+                  old_symbol=old.get("r",{}).get("s")
+                  if old_symbol in data:
+                      try: old_quote=live_guard(src,old_symbol,cut)
+                      except Exception: old_quote=None
+              msg,new=decision(reports,data,cut,src,old,old_quote)
               if new and not new.get("closed") and now()-cut>150_000:
                   msg,new="观望｜距5M收盘已超过150秒，本轮不发旧信号。",None
               status="仅报告，Telegram 配置尚未齐全"

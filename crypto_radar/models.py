@@ -181,6 +181,8 @@ class SymbolAnalysis:
     cvd_proxy: float | None = None
     derivatives_source: str = ""
     derivatives_note: str = ""
+    v2: dict[str, Any] | None = None
+    funding_available: bool = True
 
     @property
     def max_price_stop_pct(self) -> float:
@@ -245,6 +247,12 @@ class SymbolAnalysis:
             "cvd_proxy": self.cvd_proxy,
             "derivatives_source": self.derivatives_source,
             "derivatives_note": self.derivatives_note,
+            "tianci_v2_status": (
+                {
+                    "valid": self.v2.get("valid"), "qualified": self.v2.get("qualified"),
+                    "score": self.v2.get("score"), "conclusion": self.v2.get("conclusion"),
+                } if self.v2 else None
+            ),
         }
 
     def full_dict(self) -> dict[str, Any]:
@@ -313,6 +321,7 @@ class SymbolAnalysis:
                 "exclusion_reason": self.exclusion_reason,
                 "invalid_plans": self.invalid_plans,
                 "scanner_note": self.scanner_note,
+                "tianci_v2": self.v2,
             }
         )
         return out
