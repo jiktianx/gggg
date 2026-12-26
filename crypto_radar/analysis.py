@@ -8,6 +8,7 @@ from typing import Any
 from .indicators import atr, clamp, ema, macd, mean as avg, rsi
 from .models import Candle, Level, Plan, SwingPoint, SymbolAnalysis, TimeframeState
 from .v2 import radar_sequence_stage
+from .price_action import analyze_price_action
 
 
 TFS = ["4h", "1h", "15m", "5m"]
@@ -1168,6 +1169,7 @@ def analyze_symbol(
     max_price_stop_pct = max_loss_pct / leverage
     states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
     label_timeframes(states)
+    price_action = analyze_price_action(states)
     atr5 = states["5m"].atr
     all_levels, above, below = build_levels(states, price, atr5)
     r1, r2, s1, s2 = _actionable_levels(above, below, price, atr5, tick)
@@ -1307,5 +1309,6 @@ def analyze_symbol(
         derivatives_source=derivatives_source,
         derivatives_note=derivatives_note,
         funding_available=funding_available is not False,
+        price_action=price_action,
     )
     return analysis

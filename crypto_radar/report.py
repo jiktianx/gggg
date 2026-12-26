@@ -176,6 +176,24 @@ def render_markdown(a: SymbolAnalysis, meta: dict[str, Any], leaderboard: list[S
         st = a.timeframes[tf]
         add(f"| {tf.upper()} | {st.structure_text}；RSI {st.rsi:.1f} | {st.label} |")
     add("")
+    pa = getattr(a, "price_action", None)
+    if pa:
+        add("### 裸K价格行为读数（研究观察；本轮不改分数/闸门/推送）")
+        add("")
+        add(f"**背景：** {pa.get('context', '')}。以下只描述已收盘K线行为，不把单根K线当买卖指令。")
+        add("")
+        add("| 周期 | 最新收盘K行为 | 回调阶段 | 突破/失败突破状态 | 最近10根顺势K占比 | 跟随确认 |")
+        add("|---|---|---|---|---:|---|")
+        for tf in ("4h", "1h", "15m", "5m"):
+            row = pa["timeframes"][tf]
+            tags = "、".join(row["latest_closed_candle"].get("tags", [])) or "普通K线"
+            add(f"| {tf.upper()} | {tags}；收盘位置 {row['latest_closed_candle']['close_position']:.2f} | "
+                f"{row['pullback']['label']}，深度 {row['pullback']['depth_pct']:.2f}% | "
+                f"{row['breakout_state']} | {row['last10_trend_bar_fraction']:.0%} | "
+                f"{'同向跟随' if row['follow_through'] else '未确认'} |")
+        add("")
+        add("> H1/H2、L1/L2是对已确认波段后次级别回调枢轴的近似命名；当前仅作裸K背景证据，没有接入评分或松紧门槛。")
+        add("")
     add("### 八步周期递进确认")
     add("")
     add("| 确认项目 | 自动分析结果 |")

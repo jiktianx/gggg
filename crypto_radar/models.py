@@ -202,6 +202,7 @@ class SymbolAnalysis:
     v2: dict[str, Any] | None = None
     funding_available: bool = True
     aicoin: dict[str, Any] | None = None
+    price_action: dict[str, Any] | None = None
 
     @property
     def max_price_stop_pct(self) -> float:
@@ -342,6 +343,7 @@ class SymbolAnalysis:
                 "scanner_note": self.scanner_note,
                 "tianci_v2": self.v2,
                 "aicoin_liquidation": self.aicoin,
+                "price_action": self.price_action,
             }
         )
         return out

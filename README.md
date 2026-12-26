@@ -257,6 +257,10 @@ crypto-radar watch --interval 15m --min-volume 5000000
 
 ## 7. 数据与真实性
 
+### 6.7 裸K价格行为观察层（v1.8.0）
+
+新增`crypto_radar/price_action.py`，逐周期读取**已收盘K线**的实体、上下影、收盘位置、吞没/内包/外包，以及确认波段后的H1/H2、L1/L2次级别回调近似、近20根突破/假突破状态、顺势K占比和跟随确认，写入JSON的`price_action`和报告研究章节。该层仅为背景证据：**不参与评分、不改变硬闸门、不进入Telegram**。尚未做历史回测，不能宣称提高胜率；Telegram保持原完整扫描单格式（单点/止损/止盈/杠杆/仓位/预计盈亏/触发失效/AiCoin）。
+
 - 主数据源：`https://fapi.binance.com` 公共 USDⓈ-M 永续接口。`--exchange auto`（默认）在 Binance 返回 HTTP 451/网络错误时自动切换到 `https://www.okx.com/api/v5` 的加密货币 USDT 线性永续（`instCategory=1`，约288个；自动排除股票/商品类代币合约）。
 - Binance接口：`/fapi/v1/exchangeInfo`、`/fapi/v1/time`、`/fapi/v1/ticker/24hr`、`/fapi/v1/premiumIndex`、`/fapi/v1/klines`、`/futures/data/openInterestHist`。OKX接口：`/public/instruments`、`/public/time`、`/market/tickers`、`/market/candles`、`/public/funding-rate`、`/rubik/stat/contracts/open-interest-history`、`/rubik/stat/taker-volume`。
 - 仅保留 `close_time < now` 的K线；同一轮的4H/1H/15M/5M都截止到扫描时刻，不使用未来数据
