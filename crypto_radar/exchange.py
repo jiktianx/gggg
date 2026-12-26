@@ -21,7 +21,7 @@ class ExchangeError(RuntimeError):
 
 INTERVALS = {"4h": 240, "1h": 60, "15m": 15, "5m": 5}
 TIMEFRAMES = list(INTERVALS)
-DEFAULT_LIMITS = {"4h": 150, "1h": 120, "15m": 250, "5m": 230}
+DEFAULT_LIMITS = {"4h": 150, "1h": 200, "15m": 250, "5m": 300}
 
 
 def normalize_timeframe_limits(limit: int | dict[str, int] | None = None) -> dict[str, int]:
@@ -147,11 +147,15 @@ class BinanceFutures:
         return {x["symbol"]: x for x in data}
 
     def klines(self, symbol: str, interval: str, limit: int = 100, end_time: int | None = None) -> list[Candle]:
-        params: dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": limit}
+        # Binance includes the in-progress candle when endTime is omitted.
+        # Fetch one extra so drop_unclosed() can still return the requested
+        # number of truly closed bars.
+        request_limit = min(1500, limit + 1)
+        params: dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": request_limit}
         if end_time is not None:
             params["endTime"] = end_time
         # For limit <= 100 the public endpoint's weight is 1.
-        weight = 1 if limit <= 100 else 2 if limit <= 500 else 5
+        weight = 1 if request_limit <= 100 else 2 if request_limit <= 500 else 5
         raw = self._get("/fapi/v1/klines", params, weight=weight)
         out: list[Candle] = []
         for x in raw:
@@ -360,20 +364,35 @@ class OKXFutures:
         if not inst:
             raise ExchangeError(f"Unknown OKX swap symbol: {symbol}")
         bar_map = {"4h": "4H", "1h": "1H", "15m": "15m", "5m": "5m"}
-        params: dict[str, Any] = {"instId": inst, "bar": bar_map[interval], "limit": min(300, max(limit + 2, 2))}
-        rows = self._get("/market/candles", params)
         step_ms = INTERVALS[interval] * 60_000
-        out: list[Candle] = []
-        for x in rows:
-            try:
-                if str(x[8]) != "1":
-                    continue
-                open_time = int(x[0])
-                volume = float(x[6])
-                quote_volume = float(x[7])
-                o, h, l, c = map(float, x[1:5])
-                out.append(
-                    Candle(
+        out: dict[int, Candle] = {}
+        after: str | None = None
+        # OKX /market/candles caps a page at 300 rows and may include the
+        # in-progress candle. To really obtain 300 CLOSED 5M bars (or any
+        # requested count), paginate backward with `after` until fulfilled.
+        for _ in range(4):
+            need = limit - len(out)
+            if need <= 0:
+                break
+            page_limit = min(300, max(need + 2, 2))
+            params: dict[str, Any] = {"instId": inst, "bar": bar_map[interval], "limit": page_limit}
+            if after is not None:
+                params["after"] = after
+            rows = self._get("/market/candles", params)
+            if not rows:
+                break
+            before = len(out)
+            oldest = after
+            for x in rows:
+                try:
+                    open_time = int(x[0])
+                    oldest = str(open_time) if oldest is None else str(min(int(oldest), open_time))
+                    if str(x[8]) != "1":
+                        continue
+                    volume = float(x[6])
+                    quote_volume = float(x[7])
+                    o, h, l, c = map(float, x[1:5])
+                    out[open_time] = Candle(
                         open_time=open_time,
                         open=o,
                         high=h,
@@ -386,11 +405,13 @@ class OKXFutures:
                         taker_buy_base=volume * 0.5,
                         taker_buy_quote=quote_volume * 0.5,
                     )
-                )
-            except (ValueError, TypeError, IndexError):
-                continue
-        out.sort(key=lambda c: c.open_time)
-        return out[-limit:]
+                except (ValueError, TypeError, IndexError):
+                    continue
+            if len(out) == before or oldest is None:
+                break
+            after = oldest
+        out_list = sorted(out.values(), key=lambda c: c.open_time)
+        return out_list[-limit:]
 
     def open_interest(self, symbol: str) -> float | None:
         return None

@@ -4,10 +4,10 @@ This module deliberately does NOT reuse the radar's custom score, ATR stop band
 or single-target plans for the V2 verdict.  It evaluates BTC/ETH only, using
 the V2 fixed score, hard gates, staged sweep/reclaim/first-retest sequence and
 two fixed targets.  The user's later kline-count customisation is kept:
-4H150 / 1H120 / 15M250 / 5M230 closed candles.
+4H150 / 1H200 / 15M250 / 5M300 closed candles.
 
 The original V2 baseline asks for 120–200 candles on every timeframe.
-The user explicitly chose 15M250 / 5M230 beyond that upper bound, so results
+The user explicitly chose 15M250 / 5M300 beyond that upper bound, so results
 are labelled "适配行情窗口" and never advertised as an unchanged V2 baseline.
 This is a closed-candle research review, not a live order engine.  The
 separate Tianci V2 workflow remains responsible for 5M live invalidation.
@@ -275,7 +275,7 @@ def evaluate_tianci_v2(
     errors, counts, cut, _ = _validate(frames, as_of_ms)
     doc_min_disclosure = [
         f"用户最新指定{_window_text()}根已收盘K线；原始V2窗口为每周期120–200根。"
-        "15M250/5M230高于原V2上限，按用户最新口径保留并称适配版，不宣称原基准完全复现。"
+        "15M250/5M300高于原V2上限，按用户最新口径保留并称适配版，不宣称原基准完全复现。"
     ]
     result: dict[str, Any] = {
         "engine": "天赐交易体系·完整版1模式 V2规则复核（用户K线定制适配版）",
@@ -474,7 +474,7 @@ def render_v2_panel(analyses: list[Any], meta: dict[str, Any]) -> list[str]:
         return []
     lines = ["## 天赐交易体系 V2 · 独立规则复核（BTC / ETH）", ""]
     lines.append("> 该层独立于右侧/下方的雷达自定义评分。历史窗口遵循用户最新定制："
-                 f"{_window_text()}根已收盘K线；原始V2每周期120–200根，15M250/5M230高于原上限，故称“适配版复核”。")
+                 f"{_window_text()}根已收盘K线；原始V2每周期120–200根，15M250/5M300高于原上限，故称“适配版复核”。")
     lines.append("")
     for item in items:
         if not item.get("valid"):
@@ -508,7 +508,7 @@ def render_v2_report(analyses: list[Any], meta: dict[str, Any]) -> str:
         "此报告是雷达内置的V2独立复核层，实时未收盘守卫与推送由原天赐V2监测执行。",
         "",
         f"**数据窗口（用户最新明确指定）：** 4H最多{DEFAULT_LIMITS['4h']}根、1H最多{DEFAULT_LIMITS['1h']}根、15M最多{DEFAULT_LIMITS['15m']}根、5M最多{DEFAULT_LIMITS['5m']}根已收盘K线。",
-        "原始V2要求每周期120–200根；本次15M250/5M230超出原上限，属于用户明确覆盖，故标记为“适配版”，不宣称原基准完全复现。",
+        "原始V2要求每周期120–200根；本次15M250/5M300超出原上限，属于用户明确覆盖，故标记为“适配版”，不宣称原基准完全复现。",
         "",
     ]
     for item in items:

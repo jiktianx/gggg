@@ -50,11 +50,11 @@ def _add_scan_options(p: argparse.ArgumentParser) -> None:
                    help="行情源：auto=先Binance，遇地区限制/故障自动切OKX（默认）；也可强制binance或okx")
     p.add_argument("--min-volume", type=_nonnegative_float, default=5_000_000.0, help="评优池的24h USDT成交额下限（默认5,000,000；设为0可纳入低流动性币种）")
     p.add_argument("--limit", type=_positive_int, default=None,
-                   help="兼容旧版的统一覆盖：所有周期都取N根已收盘K线；不设则逐周期使用默认4H150/1H120/15M250/5M230")
+                   help="兼容旧版的统一覆盖：所有周期都取N根已收盘K线；不设则逐周期使用默认4H150/1H200/15M250/5M300")
     p.add_argument("--limit-4h", type=_positive_int, default=DEFAULT_LIMITS["4h"], help="4H最多取多少根已收盘K线（默认150）")
-    p.add_argument("--limit-1h", type=_positive_int, default=DEFAULT_LIMITS["1h"], help="1H最多取多少根已收盘K线（默认120）")
+    p.add_argument("--limit-1h", type=_positive_int, default=DEFAULT_LIMITS["1h"], help="1H最多取多少根已收盘K线（默认200）")
     p.add_argument("--limit-15m", type=_positive_int, default=DEFAULT_LIMITS["15m"], help="15M最多取多少根已收盘K线（默认250）")
-    p.add_argument("--limit-5m", type=_positive_int, default=DEFAULT_LIMITS["5m"], help="5M最多取多少根已收盘K线（默认230）")
+    p.add_argument("--limit-5m", type=_positive_int, default=DEFAULT_LIMITS["5m"], help="5M最多取多少根已收盘K线（默认300）")
     p.add_argument("--workers", type=_positive_int, default=6, help="并发请求线程数（默认6）")
     p.add_argument("--max-symbols", type=_positive_int, default=None, help="按24h成交额从高到低只扫描前N个（调试用）")
     p.add_argument("--risk-mode", choices=["atr", "percent", "absolute"], default="atr",
