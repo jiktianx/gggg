@@ -4,11 +4,11 @@ This module deliberately does NOT reuse the radar's custom score, ATR stop band
 or single-target plans for the V2 verdict.  It evaluates BTC/ETH only, using
 the V2 fixed score, hard gates, staged sweep/reclaim/first-retest sequence and
 two fixed targets.  The user's later kline-count customisation is kept:
-4H100 / 1H150 / 15M200 / 5M250 closed candles.
+4H150 / 1H120 / 15M250 / 5M230 closed candles.
 
-The original V2 baseline asks for at least 120 candles on every timeframe.
-4H currently receives 100 by explicit user instruction, so results are
-labelled "适配行情窗口" and never advertised as an unchanged V2 baseline.
+The original V2 baseline asks for 120–200 candles on every timeframe.
+The user explicitly chose 15M250 / 5M230 beyond that upper bound, so results
+are labelled "适配行情窗口" and never advertised as an unchanged V2 baseline.
 This is a closed-candle research review, not a live order engine.  The
 separate Tianci V2 workflow remains responsible for 5M live invalidation.
 """
@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .exchange import DEFAULT_LIMITS
 from .models import Candle
 
 M = 60_000
@@ -39,8 +40,12 @@ V2_WEIGHTS = {
 }
 V2_THRESHOLD = 75
 V2_DOC_MIN_BARS = {"4h": 120, "1h": 120, "15m": 120, "5m": 120}
-# User's explicit later override; 1H/15M/5M are above the original minimum.
-ADAPTED_MIN_BARS = {"4h": 100, "1h": 120, "15m": 120, "5m": 120}
+# Original V2 lower bound; the user's latest windows are all at least this.
+ADAPTED_MIN_BARS = {"4h": 120, "1h": 120, "15m": 120, "5m": 120}
+
+
+def _window_text() -> str:
+    return f"4H{DEFAULT_LIMITS['4h']} / 1H{DEFAULT_LIMITS['1h']} / 15M{DEFAULT_LIMITS['15m']} / 5M{DEFAULT_LIMITS['5m']}"
 
 
 @dataclass(frozen=True)
@@ -268,7 +273,10 @@ def evaluate_tianci_v2(
 ) -> dict[str, Any]:
     """Evaluate BTC/ETH with the saved V2 rules; never place orders or alerts."""
     errors, counts, cut, _ = _validate(frames, as_of_ms)
-    doc_min_disclosure = ["4H=100根低于原始V2最低120根；这是用户后续明确指定的窗口，本次按适配版复核。"]
+    doc_min_disclosure = [
+        f"用户最新指定{_window_text()}根已收盘K线；原始V2窗口为每周期120–200根。"
+        "15M250/5M230高于原V2上限，按用户最新口径保留并称适配版，不宣称原基准完全复现。"
+    ]
     result: dict[str, Any] = {
         "engine": "天赐交易体系·完整版1模式 V2规则复核（用户K线定制适配版）",
         "symbol": symbol, "base": base, "valid": not errors, "errors": errors,
@@ -466,7 +474,7 @@ def render_v2_panel(analyses: list[Any], meta: dict[str, Any]) -> list[str]:
         return []
     lines = ["## 天赐交易体系 V2 · 独立规则复核（BTC / ETH）", ""]
     lines.append("> 该层独立于右侧/下方的雷达自定义评分。历史窗口遵循用户最新定制："
-                 "4H100 / 1H150 / 15M200 / 5M250根已收盘K线；其中4H100低于原始V2的120根最低要求，故称“适配版复核”。")
+                 f"{_window_text()}根已收盘K线；原始V2每周期120–200根，15M250/5M230高于原上限，故称“适配版复核”。")
     lines.append("")
     for item in items:
         if not item.get("valid"):
@@ -499,8 +507,8 @@ def render_v2_report(analyses: list[Any], meta: dict[str, Any]) -> str:
         "> 仅使用已收盘K线的只读研究；不是自动交易系统，不连接下单接口。"
         "此报告是雷达内置的V2独立复核层，实时未收盘守卫与推送由原天赐V2监测执行。",
         "",
-        "**数据窗口（用户后续明确指定）：** 4H最多100根、1H最多150根、15M最多200根、5M最多250根已收盘K线。",
-        "原始V2要求每周期至少120根、最多200根；本次4H100是用户覆盖，故标记为“适配版”，不宣称原基准完全复现。",
+        f"**数据窗口（用户最新明确指定）：** 4H最多{DEFAULT_LIMITS['4h']}根、1H最多{DEFAULT_LIMITS['1h']}根、15M最多{DEFAULT_LIMITS['15m']}根、5M最多{DEFAULT_LIMITS['5m']}根已收盘K线。",
+        "原始V2要求每周期120–200根；本次15M250/5M230超出原上限，属于用户明确覆盖，故标记为“适配版”，不宣称原基准完全复现。",
         "",
     ]
     for item in items:

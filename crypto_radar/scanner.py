@@ -228,7 +228,10 @@ def _run_scan_client(
         "engine": "天赐交易体系·完整版1模式 V2规则复核（用户K线定制适配版）",
         "independent_from_radar_score": True, "threshold": V2_THRESHOLD,
         "weights": V2_WEIGHTS, "rules": V2_RULES,
-        "data_policy": "用户最新定制4H100/1H150/15M200/5M250根已收盘K线；原始V2最低每周期120根，4H100属用户覆盖，故称适配版。",
+        "data_policy": (
+            f"用户最新定制4H{frame_limits['4h']}/1H{frame_limits['1h']}/15M{frame_limits['15m']}/5M{frame_limits['5m']}根已收盘K线；"
+            "原始V2窗口为每周期120–200根，超出上限的周期按用户明确指定保留，故称适配版。"
+        ),
         "original_v2_min_bars": {"4h": 120, "1h": 120, "15m": 120, "5m": 120},
         "reviewed_symbols": [a.symbol for a in results if a.v2],
         "global": {

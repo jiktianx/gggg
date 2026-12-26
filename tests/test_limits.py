@@ -6,8 +6,8 @@ from crypto_radar.models import Candle
 
 class LimitTests(unittest.TestCase):
     def test_defaults_are_per_timeframe(self):
-        self.assertEqual(normalize_timeframe_limits(), {"4h": 100, "1h": 150, "15m": 200, "5m": 250})
-        self.assertEqual(DEFAULT_LIMITS, {"4h": 100, "1h": 150, "15m": 200, "5m": 250})
+        self.assertEqual(normalize_timeframe_limits(), {"4h": 150, "1h": 120, "15m": 250, "5m": 230})
+        self.assertEqual(DEFAULT_LIMITS, {"4h": 150, "1h": 120, "15m": 250, "5m": 230})
 
     def test_dict_override_and_legacy_scalar(self):
         custom = normalize_timeframe_limits({"4h": 80, "1h": 160, "15m": 210, "5m": 260})
@@ -25,8 +25,8 @@ class LimitTests(unittest.TestCase):
                 ]
 
         frames = fetch_symbol_frames(FakeClient(), "TESTUSDT", now_ms=1000)
-        self.assertEqual(calls, [("4h", 100), ("1h", 150), ("15m", 200), ("5m", 250)])
-        self.assertEqual({tf: len(bars) for tf, bars in frames.items()}, {"4h": 100, "1h": 150, "15m": 200, "5m": 250})
+        self.assertEqual(calls, [("4h", 150), ("1h", 120), ("15m", 250), ("5m", 230)])
+        self.assertEqual({tf: len(bars) for tf, bars in frames.items()}, {"4h": 150, "1h": 120, "15m": 250, "5m": 230})
 
 
 if __name__ == "__main__":

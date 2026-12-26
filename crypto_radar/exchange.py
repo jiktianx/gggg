@@ -21,7 +21,7 @@ class ExchangeError(RuntimeError):
 
 INTERVALS = {"4h": 240, "1h": 60, "15m": 15, "5m": 5}
 TIMEFRAMES = list(INTERVALS)
-DEFAULT_LIMITS = {"4h": 100, "1h": 150, "15m": 200, "5m": 250}
+DEFAULT_LIMITS = {"4h": 150, "1h": 120, "15m": 250, "5m": 230}
 
 
 def normalize_timeframe_limits(limit: int | dict[str, int] | None = None) -> dict[str, int]:

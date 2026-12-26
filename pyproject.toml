@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crypto-radar-cli"
-version = "1.5.1"
+version = "1.6.0"
 description = "Multi-timeframe crypto scanner with EasiCoin per-symbol leverage and risk-banded trade plans"
 readme = "README.md"
 requires-python = ">=3.10"
