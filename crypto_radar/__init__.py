@@ -1,3 +1,3 @@
 """Crypto Radar — multi-timeframe, single-point crypto market research."""
 
-__version__ = "1.7.0"
+__version__ = "1.7.1"

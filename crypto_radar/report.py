@@ -423,18 +423,23 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
     v2_prefix = ""
     if v2.get("global"):
         v2_prefix = f"【天赐V2独立复核】{v2['global'].get('conclusion', '')}\n\n"
-    if not p.gate_passed:
-        return (
-            v2_prefix + f"【{heading}｜4H方向硬否决，本轮观望】\n"
-            f"{a.symbol} 雷达最高原始分候选 {p.kind}（{a.score_total}/100）不通过4H顺势闸门。\n"
-            f"硬否决原因：{'；'.join(p.gate_reasons) or '4H方向未明确'}。\n"
-            f"本轮不提供入场价、止损止盈或仓位建议，也不把逆势候选列为最优观察。\n"
-            f"数据时间：{meta.get('now_cst', '')}"
+    blocked = not p.gate_passed
+    gate_text = ""
+    if blocked:
+        gate_text = (
+            f"【硬否决·仅供复盘，不是入场指令】\n"
+            f"否决原因：{'；'.join(p.gate_reasons) or '硬闸门未通过'}。\n"
+            f"以下保留完整原始参数，方便你核对为什么被拦；不要照这些价格开单。\n"
         )
+    invalidation = (
+        a.invalidation_text if not blocked else
+        f"15分钟收盘{'站上' if p.side == 'short' else '跌破'} {fmt_price(p.invalidation_price, tick)} 则原方案失效（仅复盘）。"
+    )
     return (
-        v2_prefix + f"【{heading}｜仅研究，不构成交易建议】\n"
-        f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
+        v2_prefix + (f"【{heading}｜4H/结构/时序硬否决，本轮观望】\n" if blocked else f"【{heading}｜仅研究，不构成交易建议】\n")
+        + f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
         f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
+        + gate_text +
         f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}（价格-{p.stop_pct:.2f}%）｜止盈 {fmt_price(p.tp1, tick)}（价格+{p.return1_pct:.2f}%）\n"
         f"EasiCoin该币单仓最大杠杆 {a.leverage:.0f}倍：止损对应保证金约-{p.stop_pct * a.leverage:.2f}%，止盈约+{p.return1_pct * a.leverage:.2f}%\n"
         f"保证金止损区间 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}%（价格止损{a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%）；"
@@ -442,9 +447,10 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
         f"仓位：本金 {a.account_equity_usdt:,.0f} USDT｜单次保证金 {a.margin_per_trade_usdt:,.0f} USDT｜{a.leverage:.0f}倍名义仓位 {a.notional_per_trade_usdt:,.2f} USDT（约 {a.notional_per_trade_usdt / p.entry:,.6f} {a.base}）\n"
         f"止损预计亏损 {a.position_for(p)['stop_loss_usdt']:,.2f} USDT（账户 -{a.position_for(p)['account_loss_pct']:.2f}%）；止盈预计盈利 {a.position_for(p)['take_profit_usdt']:,.2f} USDT（账户 +{a.position_for(p)['account_gain_pct']:.2f}%）\n"
         f"触发条件：{p.trigger}\n"
-        f"失效条件：{a.invalidation_text}\n"
+        f"失效条件：{invalidation}\n"
         + (f"AiCoin清算：{selected_summary(a.aicoin)}\n" if getattr(a, "aicoin", None) else "")
-        + f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}"
+        + (f"当前操作：观望，不挂单、不入场；以上完整参数仅供复盘核对。数据时间：{meta.get('now_cst', '')}"
+           if blocked else f"当前操作：观望等待确认。数据时间：{meta.get('now_cst', '')}")
     )
 
 

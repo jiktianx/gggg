@@ -70,7 +70,7 @@ class DirectionGateTests(unittest.TestCase):
         self.assertLess(a.watch.score, 100)
         self.assertNotIn("逆4小时趋势硬否决", a.watch.gate_reasons)
 
-    def test_vetoed_display_candidate_message_contains_no_trade_levels(self):
+    def test_vetoed_display_candidate_keeps_full_format_with_warning(self):
         frames = synthetic_frames()
         a = analyze_symbol("TESTUSDT", "TEST", frames, float(frames["5m"][-1].close), 0.01, 10_000_000, 0.0)
         a.watch.gate_passed = False
@@ -81,9 +81,12 @@ class DirectionGateTests(unittest.TestCase):
         msg = best_order_message(a, {"now_cst": "test"}, "TESTUSDT 专单")
         self.assertIn("硬否决", msg)
         self.assertIn("本轮观望", msg)
-        self.assertIn("不提供入场价、止损止盈或仓位建议", msg)
-        self.assertNotIn("单点入场", msg)
-        self.assertNotIn("模型分", msg)
+        self.assertIn("不是入场指令", msg)
+        self.assertIn("单点入场", msg)
+        self.assertIn("模型分", msg)
+        self.assertIn("止损", msg)
+        self.assertIn("盈亏比", msg)
+        self.assertIn("不挂单、不入场", msg)
         md = render_markdown(a, {"now_cst": "test", "now_utc": "test"}, [a])
         self.assertIn("雷达本轮无顺势有效候选：观望", md)
         self.assertIn("硬否决·仅供复盘，不推送", md)
