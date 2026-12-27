@@ -23,7 +23,7 @@
 - 定时：`1-59/5 * * * *`（每5分钟触发是名义值；GitHub 实际可能延后/合并）；
 - 手动：Actions → `tianci-v3.yml` → Run workflow；`test_message=true` 只发一条 Telegram 连通性测试，不读取行情；
 - 取数：`--exchange auto`（优先 Binance，所有标的无效才回退 OKX）；
-- 预算：每30分钟最多一条简报；出现新的、满足全部硬条件的 `selected` 时立即推送一次“严格层通过”提示，并通过稳定 `plan_id` 去重；没有合格方案时为观望简报；超时旧信号不补发。
+- 频率：每15分钟窗口最多一条**V2完整点位卡**简报；出现新的、满足全部硬条件的 `selected` 时立即推送一次“严格层通过”提示，并通过稳定 `plan_id` 去重；没有合格方案时仍显示四个单点、关键位、触发与失效，超时旧信号不补发。
 
 在 GitHub Actions 中使用的 Secrets 名称（不输出其值）：
 
@@ -37,7 +37,7 @@
 ```bash
 python tianci_v3.py scan --exchange auto --output-dir reports-v3
 python tianci_v3.py scan --exchange auto --output-dir reports-v3 \
-  --notify telegram --state-file .tianci_v3/state.json --report-minutes 30
+  --notify telegram --state-file .tianci_v3/state.json --report-minutes 15
 python tianci_v3.py test-telegram
 python -m unittest discover -s tests -q
 python replay_dual.py --timestamps 81 --output-dir reports-v3
@@ -59,7 +59,7 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 - 规则分是规则匹配度，不是胜率；没有历史胜率校准、没有收益/胜率回测。
 - 仅闭合K线；未计手续费、资金费、滑点、真实强平和实时守卫。
 - 原 `crypto-radar scheduled scan` 的全市场观察与 V3 严格层是两条线；V3 不把雷达自定义高分当 V2 合格。
-- 旧 `.github/workflows/tianci.yml` 文件保留作回滚；它的 schedule 在 V3 首次验证成功后已禁用，避免两份 V2 严格层都推送30分钟简报。旧 `crypto-radar scheduled scan` 观察层仍 active。
+- 旧 `.github/workflows/tianci.yml` 文件保留作回滚；它的 schedule 在 V3 首次验证成功后已禁用，避免两份 V2 严格层都推送。旧 `crypto-radar scheduled scan` 观察层仍 active。
 - 仅研究复核，不构成投资建议；没有任何账户或下单接口。
 
 ## 5. 线上验收记录（2026-12-27）
@@ -68,6 +68,6 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 - 仓库全量测试：**62 项通过**（原有34项 + V3专属28项）。
 - Telegram 测试（workflow_dispatch `test_message=true`）：[run 52080065388](https://github.com/jiktianx/gggg/actions/runs/52080065388) 成功，日志 `telegram_test_sent=true`。
 - 第一次真实自动扫描：run 52080124737 成功；GitHub runner 上 Binance 返回 HTTP 451，V3 **实际回退到 OKX**，取到 BTC/ETH 两个有效结果，数据年龄77.1秒，`action=WAIT`（没有合格候选），`telegram_sent=brief`。报告附件已上传。
-- 去重验证：同一30分钟窗口再次 dispatch（run 52080187984）成功，`telegram_sent=none (dedupe/within brief slot)`，缓存状态被正确恢复。
+- 去重验证：同一窗口再次 dispatch（run 52080187984）成功，`telegram_sent=none (dedupe/within brief slot)`，缓存状态被正确恢复。
 - 旧 `天赐 · 1模式自动监测 V2` workflow：在 V3 验证成功后由 Actions 设置 **disabled_manually**；文件未删，需要时可手动重新启用。原 `crypto-radar scheduled scan` 保持 active。
 - `schedule: "1-59/5 * * * *"` 已注册且 workflow 为 active；GitHub 对 scheduled workflow 有排队延迟（该仓库历史实测约35–50分钟），实际定时触发时间以 Actions 运行记录为准，不等同于“每5分钟必跑”。手动 dispatch 已完整验证扫描→Telegram→artifact→状态缓存全链路。

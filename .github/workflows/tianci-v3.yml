@@ -62,7 +62,7 @@ jobs:
               --output-dir reports-v3 \
               --notify telegram \
               --state-file .tianci_v3/state.json \
-              --report-minutes 30
+              --report-minutes 15
           fi
 
       - name: Save V3 notification state

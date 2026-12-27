@@ -719,58 +719,120 @@ def _cell(value: Any) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
-def build_brief_message(payload: dict[str, Any]) -> str:
-    """Compact, non-alert periodic status for Telegram."""
-    freshness = payload.get("freshness") or {}
+def _move_pct(entry: Any, price: Any) -> str:
+    e, p = _finite(entry), _finite(price)
+    if e is None or p is None or p == 0:
+        return "—"
+    return f"{(e / p - 1) * 100:+.2f}%"
+
+
+def _full_strict_message(payload: dict[str, Any], alert_mode: bool) -> str:
+    """Full V2-style point/location card; keeps levels, triggers and invalidation."""
     alert = payload.get("alert_payload") or {}
+    freshness = payload.get("freshness") or {}
+    results = payload.get("results") or []
     age_s = freshness.get("age_ms")
     age_text = f"{age_s / 1000:.1f}s" if age_s is not None else "—"
-    action_label = "严格层通过" if alert.get("action") == "ALERT" else "观望（WAIT）"
+    is_alert = bool(alert_mode and alert.get("action") == "ALERT" and alert.get("plans"))
+    if is_alert:
+        chosen = alert["plans"][0]
+        header = "天赐 V3｜V2严格层通过（全局唯一）"
+        verdict = (
+            f"严格层通过：{chosen['symbol']} · {chosen['name']} · "
+            f"{'做多' if chosen['direction'] == 1 else '做空'}｜{chosen['score']}/100｜计划ID：{chosen['plan_id']}"
+        )
+    else:
+        header = "天赐 V3｜开单分析·完整版1模式（V2严格层）"
+        verdict = f"严格层结论：观望｜{alert.get('reason', '—')}"
     lines = [
-        f"天赐 V3｜V2严格层复核｜5M收盘 {freshness.get('cut_cst', '—')}",
-        f"行情源：{payload.get('exchange')}｜年龄：{age_text}｜{action_label}",
-        f"结论：{alert.get('reason', '—')}",
+        header,
+        f"5M收盘 {freshness.get('cut_cst', '—')}｜行情源 {payload.get('exchange')}｜年龄 {age_text}｜门槛 {V2_THRESHOLD}/100",
+        verdict,
     ]
-    if alert.get("qualified_plans") and not freshness.get("ok"):
+    if alert.get("qualified_plans") and not freshness.get("ok") and not is_alert:
         for p in alert["qualified_plans"]:
-            lines.append(f"过期未发：{p['symbol']} {p['name']} {p['score']}分")
-    for result in payload.get("results") or []:
+            lines.append(f"过期未发（仍列观察）：{p['symbol']} {p['name']} {p['score']}分")
+    lines.append("")
+
+    for result in results:
         symbol = result.get("symbol", "—")
+        lines.append(f"【{symbol}｜5M收盘 {_fmt(result.get('price'))}】")
         if not result.get("valid"):
             err = "；".join(result.get("errors") or ["未知数据错误"])
-            lines.append(f"{symbol}：数据无效（{err[:100]}）")
+            lines += ["数据无效：" + err[:180], ""]
             continue
-        best = result.get("best") or {}
-        why = "；".join((best.get("why") or [])[:3]) or "通过硬条件"
-        lines.append(
-            f"{symbol}：最高 {best.get('score', '—')}/100 {best.get('name', '—')}"
-            f"（阶段{best.get('stage', '—')}）｜{why}"
+        structures = result.get("structures") or {}
+        desc = "｜".join(
+            f"{tf} {structures.get(tf, {}).get('desc', '—')}" for tf in ("4H", "1H", "15M", "5M")
         )
-    lines.append("仅规则复核；观察层不进入提醒，不构成投资建议。")
+        lines.append("多周期：" + desc)
+        sup = " / ".join(_fmt(x.get("price")) for x in (result.get("supports") or [])[:3]) or "—"
+        res = " / ".join(_fmt(x.get("price")) for x in (result.get("resistances") or [])[:3]) or "—"
+        lines.append(f"关键位置：支撑 {sup}｜压力 {res}")
+        best = result.get("best") or {}
+        rows = result.get("rows") or []
+        lines.append(
+            f"最高V2分：{best.get('score', '—')}/100 {best.get('name', '—')}"
+            f"（{'多' if best.get('direction') == 1 else '空'}）｜阶段{best.get('stage', '—')} {best.get('msg', '—')}"
+        )
+        lines.append("四单单点（仅观察，不是同时下单）：")
+        for i, row in enumerate(rows, 1):
+            if "entry" not in row:
+                lines.append(f"{i}. {row.get('name', '—')}：无独立结构位｜{row.get('score', 0)}分")
+                continue
+            star = "★" if row is best else ""
+            lines.append(
+                f"{i}. {star}{row.get('name', '—')}（{'多' if row.get('direction') == 1 else '空'}）"
+                f"入场{_fmt(row.get('entry'))}（距现价{_move_pct(row.get('entry'), result.get('price'))}）"
+                f"｜止损{_fmt(row.get('stop'))}｜TP1 {_fmt(row.get('tp1'))}｜TP2 {_fmt(row.get('tp2'))}"
+                f"｜{row.get('score', 0)}分｜阶段{row.get('stage', 0)} {row.get('msg', '')}"
+            )
+        if "entry" in best:
+            entry = best.get("entry")
+            d = best.get("direction")
+            stop = best.get("stop")
+            tp1 = best.get("tp1")
+            tp2 = best.get("tp2")
+            try:
+                rr1 = abs(float(tp1) - float(entry)) / abs(float(entry) - float(stop))
+                rr2 = abs(float(tp2) - float(entry)) / abs(float(entry) - float(stop))
+                rr_text = f"TP1毛R1=1:{rr1:.2f}｜TP2毛R2=1:{rr2:.2f}"
+            except (TypeError, ValueError, ZeroDivisionError):
+                rr_text = ""
+            lines.append(
+                f"★当前最高观察：{best.get('name')}｜单点入场{_fmt(entry)}｜止损{_fmt(stop)}"
+                f"｜TP1 {_fmt(tp1)}｜TP2 {_fmt(tp2)}｜距现价{_move_pct(entry, result.get('price'))}"
+            )
+            if rr_text:
+                lines.append(rr_text + "（毛额，未计手续费/滑点/资金费）")
+            ext = _finite(best.get("ext"))
+            if best.get("stage") == 3:
+                trigger = "时序已走完：清扫→15M收回→独立5M首次复测拒绝"
+            else:
+                trigger = f"当前“{best.get('msg', '—')}”；需走完 扫关键位→15M收回→独立5M首次复测拒绝"
+            lines.append("触发：" + trigger)
+            lose = "跌破或等于" if d == 1 else "突破或等于"
+            ext_text = f"，或再触扫单极值 {_fmt(ext)}" if ext is not None else ""
+            lines.append(f"失效：15M收盘{lose} {_fmt(entry)}{ext_text}，或未成交先触TP1/预设止损；取消计划，不反手。")
+            why = list(dict.fromkeys(best.get("why") or []))
+            lines.append("未通过：" + ("、".join(why) if why else "无（通过全部硬条件）"))
+        lines.append("")
+
+    lines.append("仅V2严格规则复核，不是下单指令，不构成投资建议。")
     return "\n".join(lines)[:4090]
+
+
+def build_brief_message(payload: dict[str, Any]) -> str:
+    """V2-style full point/location brief, used for periodic non-alert pushes."""
+    return _full_strict_message(payload, alert_mode=False)
 
 
 def build_alert_message(payload: dict[str, Any]) -> str:
-    """Strict-layer alert: only a fresh, globally unique qualified plan."""
+    """Strict-layer full V2-style alert; only a fresh, globally unique plan."""
     alert = payload.get("alert_payload") or {}
-    plans = alert.get("plans") or []
-    if alert.get("action") != "ALERT" or not plans:
+    if alert.get("action") != "ALERT" or not alert.get("plans"):
         raise ValueError("没有可发送的 ALERT 计划")
-    p = plans[0]
-    freshness = payload.get("freshness") or {}
-    age_s = freshness.get("age_ms")
-    age_text = f"{age_s / 1000:.1f}s" if age_s is not None else "—"
-    lines = [
-        "天赐 V3｜V2严格层通过（全局唯一）",
-        f"{p['symbol']} · {p['name']} · {'做多' if p['direction'] == 1 else '做空'}",
-        f"规则分：{p['score']}/100（门槛{V2_THRESHOLD}）｜5M收盘 {freshness.get('cut_cst', '—')}",
-        f"单点入场：{_fmt(p['entry'])}",
-        f"止损：{_fmt(p['stop'])}｜TP1：{_fmt(p['tp1'])}｜TP2：{_fmt(p['tp2'])}",
-        f"扫单极值：{_fmt(p.get('sweep_extreme'))}｜有效至：{p['expires_at_cst']}",
-        f"计划ID：{p['plan_id']}｜行情源：{payload.get('exchange')}｜年龄：{age_text}",
-        "仅规则复核，不是下单指令，不构成投资建议。",
-    ]
-    return "\n".join(lines)[:4090]
+    return _full_strict_message(payload, alert_mode=True)
 
 
 def load_notification_state(path: str | Path | None) -> dict[str, Any]:
