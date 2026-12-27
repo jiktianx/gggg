@@ -1,6 +1,15 @@
-name: 天赐 V3 · V2严格诊断（手动）
+name: 天赐 V3 · V2严格诊断（自动）
 
 on:
+  schedule:
+    # Run at a slight offset from the radar schedule so the existing V2
+    # freshness guard still has the best chance to see a fresh 5M close.
+    - cron: "1-59/15 * * * *"
+  workflow_run:
+    # Reliable hand-off after the full-market scan; the state ledger still
+    # enforces the minimum gap between Telegram alerts.
+    workflows: ["crypto-radar scheduled scan"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       test_message:

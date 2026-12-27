@@ -1,6 +1,6 @@
 # 天赐 V3 · 全市场四单策略卡
 
-**自动入口：** `.github/workflows/scan.yml`（`crypto-radar scheduled scan`）
+**自动入口：** `.github/workflows/scan.yml`（全市场四单）；`.github/workflows/tianci-v3.yml`（V2严格诊断，BTC/ETH，自动恢复）
 **全市场扫描：** `crypto-radar scan` 分析全部活跃 USDT 永续，再由 [tianci_v3_market.py](tianci_v3_market.py) 推送 **4 张简化策略单**。
 **只读：** 不连接账户、不下单。
 
@@ -57,7 +57,8 @@ V3评分是雷达观察评分（0–100），不是胜率。每轮顶部列出4�
 2. 每次先跑全仓测试，再执行全市场 `crypto-radar scan`；不再使用旧 `--notify telegram` 三条长消息。
 3. `tianci_v3_market.py --from-json reports/latest.json --notify telegram` 生成四单；同15分钟窗口不重复发。
 4. 立即推送可用 `workflow_dispatch` 勾选 `force_push`，忽略15分钟冷却；`test_message` 只发Telegram测试。
-5. 旧 `.github/workflows/tianci.yml` 和 `.github/workflows/tianci-v3.yml` 均已停用，不会自动插进来重复推送。
+5. `.github/workflows/tianci-v3.yml` 已恢复自动：每15分钟定时 + 全市场扫描成功后 `workflow_run` 兜底 + 保留手动按钮；它运行的是旧V2严格诊断（BTC/ETH），会另外发送严格诊断消息，不是四单V3卡。
+6. 当前 `.github/workflows/tianci.yml`（旧V2 1模式）也处于启用状态，带每5分钟定时。如果不想同时收到旧V2消息，需要在Actions里停用它。
 
 ## 4. 测试与运行
 
