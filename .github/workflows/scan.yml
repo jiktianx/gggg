@@ -25,6 +25,11 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install .
+
+      - name: Full test suite
+        if: ${{ inputs.test_message != true }}
+        run: python -m unittest discover -s tests -q
+
       - name: Scan every active USDT perpetual, or send a Telegram test
         env:
           # A new bot token keeps this scanner separate from the old Tianci
@@ -36,11 +41,40 @@ jobs:
         run: |
           if [ "${{ inputs.test_message }}" = "true" ]; then
             crypto-radar test-telegram
-          elif [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports --notify telegram --alert-min-score 0 --notify-symbols ETHUSDT,BTCUSDT --min-loss-pct 120 --max-loss-pct 200 --account-equity-usdt 10000 --margin-per-trade-usdt 100 --limit-4h 150 --limit-1h 200 --limit-15m 250 --limit-5m 300
           else
-            crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports
+            crypto-radar scan --min-volume 5000000 --workers 8 --output-dir reports --min-loss-pct 120 --max-loss-pct 200 --account-equity-usdt 10000 --margin-per-trade-usdt 100 --limit-4h 150 --limit-1h 200 --limit-15m 250 --limit-5m 300
           fi
+
+      - name: Restore V3 market notification state
+        if: ${{ inputs.test_message != true }}
+        uses: actions/cache/restore@v5
+        with:
+          path: .tianci_v3_market/state.json
+          key: tianci-v3-market-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            tianci-v3-market-
+
+      - name: V3 clear full-market card and Telegram push
+        if: ${{ inputs.test_message != true }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
+          PYTHONUTF8: "1"
+        run: |
+          python tianci_v3_market.py \
+            --from-json reports/latest.json \
+            --output-dir reports \
+            --notify telegram \
+            --state-file .tianci_v3_market/state.json \
+            --report-minutes 15
+
+      - name: Save V3 market notification state
+        if: ${{ always() && inputs.test_message != true && hashFiles('.tianci_v3_market/state.json') != '' }}
+        uses: actions/cache/save@v5
+        with:
+          path: .tianci_v3_market/state.json
+          key: tianci-v3-market-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Upload research report
         if: ${{ inputs.test_message != true }}
         uses: actions/upload-artifact@v4

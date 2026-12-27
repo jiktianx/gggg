@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Tianci V3 full-market, clear Telegram report (read-only).
+
+Consumes the scanner's ``latest.json``.  The prominent score is the scanner's
+V3 observation score (0-100).  V2 strict BTC/ETH status is kept as a separate
+gate indicator and never used as the headline score.
+
+Selection order: 4H-aligned observations first, then score and liquidity.  A
+high raw-score countertrend coin is never called the preferred candidate.
+No account access, no orders.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from crypto_radar.notify import send_telegram
+
+HERE = Path(__file__).resolve().parent
+SCHEMA = "tianci-v3-market/1.0"
+PART_LABELS = (
+    ("历史转折点与针头位置", "历史/针头"),
+    ("流动性清扫与诱多诱空", "流动性"),
+    ("4小时及1小时趋势结构", "4H/1H趋势"),
+    ("ICT订单块与FVG缺口", "ICT"),
+    ("成交量与MACD动能", "量价/动能"),
+    ("道氏理论及K线形态", "道氏/K线"),
+    ("斐波那契辅助验证", "Fib"),
+)
+
+
+def _finite(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _fmt(value: Any, decimals: int = 8) -> str:
+    number = _finite(value)
+    if number is None:
+        return "—"
+    return format(number, f".{decimals}f").rstrip("0").rstrip(".")
+
+
+def _pct(new: Any, old: Any) -> str:
+    a, b = _finite(new), _finite(old)
+    if a is None or b is None or b == 0:
+        return "—"
+    return f"{(a / b - 1) * 100:+.2f}%"
+
+
+def _sort_aligned(data: dict[str, Any]) -> list[dict[str, Any]]:
+    items = data.get("direction_aligned_top_details")
+    if not isinstance(items, list):
+        # Backwards-compatible fallback for artifacts produced before the
+        # scanner started emitting full details of 4H-aligned candidates.
+        items = [
+            x for x in (data.get("top_details") or [])
+            if (x.get("best_order") or {}).get("trend_aligned") is True
+        ]
+    clean = [
+        x for x in items
+        if isinstance(x, dict) and (x.get("best_order") or {}).get("trend_aligned") is True
+    ]
+    clean.sort(
+        key=lambda x: (
+            bool((x.get("best_order") or {}).get("gate_passed")),
+            int(x.get("score") or 0),
+            int(x.get("quote_volume_24h") or 0),
+        ),
+        reverse=True,
+    )
+    return clean
+
+
+def _levels(detail: dict[str, Any], key: str) -> str:
+    levels = detail.get(key) or []
+    entry = (detail.get("best_order") or {}).get("entry")
+    entry_text = _fmt(entry)
+    decimals = len(entry_text.split(".")[1]) if "." in entry_text else 0
+    decimals = max(2, decimals)
+    prices: list[str] = []
+    for item in levels:
+        raw = _finite(item.get("price"))
+        value = f"{raw:.{decimals}f}" if raw is not None else "—"
+        if value not in prices:
+            prices.append(value)
+        if len(prices) == 2:
+            break
+    return " / ".join(prices) or "—"
+
+
+def _score_line(detail: dict[str, Any]) -> str:
+    parts = detail.get("score_parts") or (detail.get("best_order") or {}).get("score_parts") or {}
+    values = []
+    for key, short in PART_LABELS:
+        if key in parts:
+            values.append(f"{short}{int(parts[key])}")
+    return " + ".join(values) + f" = {int(detail.get('score') or 0)}" if values else "—"
+
+
+def _v2_line(data: dict[str, Any]) -> str:
+    items = data.get("tianci_v2") or []
+    if not isinstance(items, list) or not items:
+        return "V2严格层（BTC/ETH）：本轮无复核"
+    passed = [x for x in items if x.get("qualified") and x.get("selected")]
+    if passed:
+        winner = max(passed, key=lambda x: int((x.get("selected") or {}).get("score") or 0))
+        row = winner.get("selected") or {}
+        return (
+            f"V2严格层（BTC/ETH）：{winner.get('symbol')} {row.get('name')} "
+            f"{int(row.get('score', 0))}/100 通过（仍需实时守卫）"
+        )
+    return "V2严格层（BTC/ETH）：观望（均未通过全部V2硬条件）"
+
+
+def build_market_summary(data: dict[str, Any]) -> dict[str, Any]:
+    meta = data.get("meta") or {}
+    details = data.get("top_details") or []
+    leaders = data.get("leaderboard_top50") or []
+    aligned = _sort_aligned(data)
+    top_overall = details[0] if details else (data.get("best_order") or {})
+    preferred = aligned[0] if aligned else None
+    return {
+        "schema": SCHEMA,
+        "now_cst": meta.get("now_cst"),
+        "provider": meta.get("provider") or meta.get("exchange"),
+        "analyzed": meta.get("analyzed"),
+        "eligible": meta.get("eligible"),
+        "top_overall": {
+            "symbol": top_overall.get("symbol"),
+            "score": top_overall.get("score"),
+            "kind": (top_overall.get("best_order") or {}).get("kind"),
+            "gate_passed": (top_overall.get("best_order") or {}).get("gate_passed"),
+        },
+        "preferred": {
+            "symbol": preferred.get("symbol"),
+            "score": preferred.get("score"),
+            "kind": (preferred.get("best_order") or {}).get("kind"),
+            "gate_passed": (preferred.get("best_order") or {}).get("gate_passed"),
+        } if preferred else None,
+        "top5": [
+            {"symbol": x.get("symbol"), "score": x.get("score")}
+            for x in leaders[:5]
+        ],
+        "aligned_top5": [
+            {"symbol": x.get("symbol"), "score": x.get("score"), "kind": (x.get("best_order") or {}).get("kind")}
+            for x in aligned[:5]
+        ],
+        "v2": _v2_line(data),
+    }
+
+
+def build_market_message(data: dict[str, Any]) -> str:
+    """Build a compact, hierarchical V2-style card from a full-market scan."""
+    meta = data.get("meta") or {}
+    leaders = data.get("leaderboard_top50") or []
+    aligned = _sort_aligned(data)
+    top_details = data.get("top_details") or []
+    preferred = aligned[0] if aligned else None
+    top_overall = top_details[0] if top_details else (data.get("best_order") or {})
+    provider = str(meta.get("provider") or meta.get("exchange") or "—").upper()
+
+    def top5_line(items: list[dict[str, Any]]) -> str:
+        chunks = []
+        for item in items[:5]:
+            symbol = str(item.get("symbol") or "—").replace("USDT", "")
+            chunks.append(f"{symbol} {item.get('score', '—')}")
+        return "｜".join(chunks) or "—"
+
+    lines = [
+        "天赐 V3｜全市场多周期扫描",
+        f"{meta.get('now_cst', '—')}｜{provider}｜全市场{meta.get('analyzed', '—')}只｜评优池{meta.get('eligible', '—')}只",
+        "",
+        "全市场评分前5：" + top5_line(leaders),
+    ]
+    if aligned:
+        lines.append("4H顺势方向前5：" + top5_line(aligned))
+
+    top_symbol = top_overall.get("symbol")
+    top_score = top_overall.get("score")
+    top_kind = (top_overall.get("best_order") or {}).get("kind") or top_overall.get("kind")
+    top_gate = (top_overall.get("best_order") or {}).get("gate_passed")
+    if top_symbol and (not preferred or top_symbol != preferred.get("symbol")):
+        veto = "已过门槛" if top_gate else "未过硬门槛"
+        lines += ["", f"全市场最高分：{top_symbol} {top_score}（{top_kind}，{veto}，不因高分绕过方向闸门）"]
+    if preferred is None:
+        lines += ["", "★ 顺4H方向：本轮没有可列的首选观察；所有候选只作复盘。"]
+    else:
+        symbol = preferred.get("symbol", "—")
+        b = preferred.get("best_order") or {}
+        tfs = preferred.get("timeframes") or {}
+        t4, t1, t15, t5 = (tfs.get(x) or {} for x in ("4h", "1h", "15m", "5m"))
+        side_cn = "做多" if b.get("side") == "long" or b.get("direction") == 1 else "做空"
+        gate_ok = bool(b.get("gate_passed"))
+        lines += [
+            "",
+            f"★ 4H顺势最高分观察｜{symbol} · {b.get('kind', '—')} · {side_cn}",
+            f"V3评分 {preferred.get('score', '—')}/100（{preferred.get('status', '—')}）",
+            "执行状态：" + ("已过全部硬门槛" if gate_ok else "未过全部硬门槛，仅观察"),
+            "",
+            f"① 4H方向｜{t4.get('label', '—')}（bias {float(t4.get('bias', 0)):+.2f}）",
+            f"   {t4.get('structure', '—')}",
+            f"② 1H结构｜{t1.get('structure', '—')}",
+            f"   压力 {_levels(preferred, 'levels_above')}｜支撑 {_levels(preferred, 'levels_below')}",
+        ]
+        t15_low, t15_high, t15_close = (_finite(t15.get(x)) for x in ("range_low", "range_high", "close"))
+        if None not in (t15_low, t15_high, t15_close) and t15_high != t15_low:  # type: ignore[operator]
+            t15_pos = (t15_close - t15_low) / (t15_high - t15_low) * 100.0  # type: ignore[operator]
+            range_text = f"{_fmt(t15_low)}—{_fmt(t15_high)}｜位置 {t15_pos:.0f}%"
+        else:
+            range_text = "—"
+        lines += [
+            f"③ 15M区间｜{range_text}",
+            f"   {t15.get('label', '—')}｜{t15.get('structure', '—')}",
+            f"④ 5M精准入场｜{t5.get('label', '—')}：单点 {_fmt(b.get('entry'))}",
+            f"   止损 {_fmt(b.get('stop'))}｜止盈 {_fmt(b.get('tp1'))}｜盈亏比 1:{float(b.get('rr1', 0)):.2f}",
+            f"   触发：{b.get('trigger', '—')}",
+        ]
+        inval = _finite(b.get("invalidation_price"))
+        if inval is not None:
+            lose = "跌破" if b.get("side") == "long" or b.get("direction") == 1 else "站上"
+            lines.append(f"   失效：15M收盘{lose} {_fmt(inval)} 取消，不反手")
+        if not gate_ok:
+            lines.append("未过硬门槛：")
+            for reason in (b.get("gate_reasons") or [])[:4]:
+                lines.append("• " + str(reason))
+        lines.append("评分拆解：" + _score_line(preferred))
+        pos = preferred.get("position_management") or {}
+        if pos:
+            lines.append(
+                f"仓位参考：单次保证金{_fmt(pos.get('margin_per_trade_usdt'), 2)}U × "
+                f"{_fmt(pos.get('leverage'), 2)}x = 名义{_fmt(pos.get('notional_usdt'), 2)}U｜"
+                f"止损{_fmt(pos.get('stop_loss_usdt'), 2)}U｜止盈{_fmt(pos.get('take_profit_usdt'), 2)}U"
+            )
+    lines += ["", _v2_line(data), "高分只代表观察优先级，不等于胜率或执行单；仅研究复核。"]
+    return "\n".join(lines)[:4090]
+
+
+def _load_state(path: str | Path | None) -> dict[str, Any]:
+    if path is None:
+        return {}
+    target = Path(path)
+    if not target.is_file():
+        return {}
+    try:
+        value = json.loads(target.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _save_state(path: str | Path, state: dict[str, Any]) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(target)
+
+
+def push_due(state: dict[str, Any] | None, now_ms: int, report_minutes: int = 15) -> tuple[bool, dict[str, Any]]:
+    old = dict(state or {})
+    slot = now_ms // (report_minutes * 60_000) if report_minutes > 0 else None
+    due = False
+    if slot is not None and old.get("last_slot") != slot:
+        last = _finite(old.get("last_sent_ms"))
+        gap_ok = last is None or now_ms - int(last) >= report_minutes * 60_000 or now_ms < int(last)
+        if gap_ok:
+            due = True
+            old["last_slot"] = slot
+            old["last_sent_ms"] = int(now_ms)
+    old["last_checked_ms"] = int(now_ms)
+    return due, old
+
+
+def run(
+    source: str | Path,
+    output_dir: str | Path | None = None,
+    notify: str = "none",
+    state_file: str | Path | None = None,
+    report_minutes: int = 15,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    data = json.loads(Path(source).read_text(encoding="utf-8"))
+    message = build_market_message(data)
+    summary = build_market_summary(data)
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    state = _load_state(state_file)
+    due, next_state = push_due(state, now, report_minutes)
+    sent = False
+    if notify == "telegram" and due:
+        if not send_telegram(message):
+            raise RuntimeError("Telegram 未配置")
+        sent = True
+    if output_dir is not None:
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "v3_market_latest.md").write_text(message + "\n", encoding="utf-8")
+        (out / "v3_market_latest_telegram.txt").write_text(message + "\n", encoding="utf-8")
+        (out / "v3_market_latest.json").write_text(
+            json.dumps({"summary": summary, "message": message, "sent": sent}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    if notify == "telegram" and state_file is not None and (sent or not due):
+        _save_state(state_file, next_state)
+    return {"message": message, "summary": summary, "due": due, "sent": sent, "state": next_state}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="天赐 V3 全市场多周期卡片（只读）")
+    parser.add_argument("--from-json", required=True)
+    parser.add_argument("--output-dir")
+    parser.add_argument("--notify", choices=["none", "telegram"], default="none")
+    parser.add_argument("--state-file")
+    parser.add_argument("--report-minutes", type=int, default=15)
+    args = parser.parse_args(argv)
+    try:
+        result = run(
+            args.from_json, args.output_dir, args.notify, args.state_file,
+            args.report_minutes,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"V3_MARKET_ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"v3_market due={result['due']} sent={result['sent']} preferred={(result['summary'].get('preferred') or {}).get('symbol')}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    raise SystemExit(main())

@@ -1227,9 +1227,10 @@ def analyze_symbol(
     eligible = quote_volume >= min_volume and price > 0
     exclusion = "" if eligible else f"24h成交额 {quote_volume:,.0f} USDT 低于筛选门槛 {min_volume:,.0f}"
     primary = _primary_direction(states, best)
+    gate_label = "4H方向硬否决" if best.countertrend else "硬门槛未通过"
     operation = (
         f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
-        if best.gate_passed else "观望，4H方向硬否决候选不入场、不推送"
+        if best.gate_passed else f"观望，{gate_label}候选不入场、不推送"
     )
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
     # Put strongest/most relevant resistance in the high-timeframe label.
@@ -1253,7 +1254,7 @@ def analyze_symbol(
         )
     else:
         narrative = (
-            f"{first}；4H方向硬否决：{'；'.join(best.gate_reasons)}。"
+            f"{first}；{gate_label}：{'；'.join(best.gate_reasons)}。"
             "本轮雷达不选单、不推送入场位；四大候选只作复盘对照。"
         )
     scenario = (

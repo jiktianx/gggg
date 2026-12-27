@@ -477,6 +477,17 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
         "best_order": best.full_dict(),
         "leaderboard_top50": [x.compact_dict() for x in result.ranked[:50]],
         "top_details": [x.full_dict() for x in result.ranked[:10]],
+        # V3's full-market card must start with a candidate aligned to 4H.
+        # Keep details for those candidates even if another countertrend coin
+        # has a higher raw score and therefore leads the overall leaderboard.
+        "direction_aligned_top_details": [
+            x.full_dict()
+            for x in sorted(
+                [x for x in result.ranked if x.watch and x.watch.trend_aligned],
+                key=lambda x: (bool(x.watch.gate_passed), x.score_total, x.quote_volume),
+                reverse=True,
+            )[:10]
+        ],
         "tianci_v2": [a.v2 for a in v2_items],
         "aicoin_liquidation": [a.aicoin for a in result.results if a.aicoin],
     }

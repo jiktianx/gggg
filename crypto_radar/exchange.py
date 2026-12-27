@@ -465,8 +465,10 @@ class OKXFutures:
         try:
             raw = self._get("/rubik/stat/taker-volume", {"ccy": ccy, "instType": "CONTRACTS", "period": "5m"})
             rows = sorted(raw, key=lambda x: int(x[0]))[-12:]
-            buys = [float(x[1]) for x in rows if len(x) >= 3 and float(x[1]) >= 0]
-            sells = [float(x[2]) for x in rows if len(x) >= 3 and float(x[2]) >= 0]
+            # OKX documents this response row as [ts, sellVol, buyVol].
+            # Reading x[1] as "buy" reverses the sign of CVD/active flow.
+            buys = [float(x[2]) for x in rows if len(x) >= 3 and float(x[2]) >= 0]
+            sells = [float(x[1]) for x in rows if len(x) >= 3 and float(x[1]) >= 0]
             total = sum(buys) + sum(sells)
             if total > 0:
                 out["taker_buy_ratio"] = sum(buys) / total
