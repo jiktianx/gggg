@@ -179,7 +179,9 @@ def _flag(flag: bool) -> str:
     return "是" if flag else "否"
 
 
-def build_strategy_card(detail: dict[str, Any], index: int, date_text: str) -> str:
+def build_strategy_card(
+    detail: dict[str, Any], index: int, date_text: str, highlight: bool = False
+) -> str:
     """One user-template strategy card plus layer evidence and gate warnings."""
     b = detail.get("best_order") or {}
     tfs = detail.get("timeframes") or {}
@@ -201,8 +203,8 @@ def build_strategy_card(detail: dict[str, Any], index: int, date_text: str) -> s
     margin_pct_text = _fmt(margin_pct) if margin_pct is not None else "1"
     leverage_text = _fmt(leverage) if leverage is not None else "—"
     lines = [
-        f"策略{index} {date_text}",
-        f"[品种] {base}",
+        f"策略{index} {date_text}" + (" ★当前最高观察" if highlight else ""),
+        f"[品种] {base}" + (" ★" if highlight else ""),
         "[风格] 短线",
         f"[方向] {side_cn}",
         "[模式] 易币全仓/分仓模式挂单",
@@ -269,6 +271,7 @@ def build_market_summary(data: dict[str, Any]) -> dict[str, Any]:
                 "gate_passed": b.get("gate_passed"),
             }
         )
+    highest = max(selected, key=lambda item: int(item[0].get("score") or 0))[0]
     return {
         "schema": SCHEMA,
         "now_cst": meta.get("now_cst"),
@@ -276,6 +279,11 @@ def build_market_summary(data: dict[str, Any]) -> dict[str, Any]:
         "analyzed": meta.get("analyzed"),
         "eligible": meta.get("eligible"),
         "selected": items,
+        "highest": {
+            "symbol": highest.get("symbol"),
+            "score": highest.get("score"),
+            "gate_passed": (highest.get("best_order") or {}).get("gate_passed"),
+        },
         "v2": _v2_line(data),
     }
 
@@ -288,15 +296,22 @@ def build_market_message(data: dict[str, Any]) -> str:
     date_text = _month_day(meta.get("now_cst"))
     alt = selected[2][0]
     alt_score = alt.get("score", "—")
+    highest_index = max(range(len(selected)), key=lambda i: int(selected[i][0].get("score") or 0))
+    highest, _ = selected[highest_index]
+    highest_gate = bool((highest.get("best_order") or {}).get("gate_passed"))
     lines = [
         "天赐 V3｜全市场扫描｜ETH＋BTC＋高分补充",
         f"{meta.get('now_cst', '—')}｜{provider}｜全市场{meta.get('analyzed', '—')}只｜评优池{meta.get('eligible', '—')}只",
-        f"本次3个品种：ETH、BTC（固定）＋{alt.get('symbol', '—')} ★（非ETH/BTC最高分 {alt_score}）",
+        f"本次3个品种：ETH、BTC（固定）＋{alt.get('symbol', '—')}（非ETH/BTC最高分 {alt_score}）",
+        f"★当前最高观察：{highest.get('symbol', '—')} {highest.get('score', '—')}/100"
+        + ("（已过全部硬门槛）" if highest_gate else "（未过全部硬门槛，仅观察）"),
         "TP2按2R延伸参考；未过硬门槛只观察，触发前不直接进场。",
         "",
     ]
     for i, (detail, role) in enumerate(selected, 1):
-        lines.extend(build_strategy_card(detail, i, date_text).splitlines())
+        lines.extend(
+            build_strategy_card(detail, i, date_text, highlight=(i == highest_index + 1)).splitlines()
+        )
         lines.append("")
     lines += [
         _v2_line(data),

@@ -88,6 +88,11 @@ class TestMarketCard(unittest.TestCase):
         self.assertIn("[品种] ETH", msg)
         self.assertIn("[品种] BTC", msg)
         self.assertIn("[品种] ARB", msg)
+        self.assertIn("★当前最高观察：ARBUSDT 83/100（未过全部硬门槛，仅观察）", msg)
+        self.assertIn("策略3 12/27 ★当前最高观察", msg)
+        self.assertIn("[品种] ARB ★", msg)
+        self.assertNotIn("策略1 12/27 ★", msg)
+        self.assertNotIn("策略2 12/27 ★", msg)
         self.assertIn("非ETH/BTC最高分 83", msg)
         self.assertIn("[模式] 易币全仓/分仓模式挂单", msg)
         self.assertIn("[入场位置] 10±1%（9.9—10.1）", msg)
@@ -113,6 +118,17 @@ class TestMarketCard(unittest.TestCase):
         self.assertEqual(summary["eligible"], 40)
         self.assertEqual([x["symbol"] for x in summary["selected"]], ["ETHUSDT", "BTCUSDT", "ARBUSDT"])
         self.assertEqual([x["role"] for x in summary["selected"]], ["ETH固定", "BTC固定", "非ETH/BTC评分最高"])
+        self.assertEqual(summary["highest"]["symbol"], "ARBUSDT")
+
+    def test_star_follows_the_highest_score_not_a_fixed_slot(self):
+        data = scan_data()
+        data["required_symbol_details"][0]["score"] = 90  # BTC
+        data["top_details"][1]["score"] = 90
+        msg = v3m.build_market_message(data)
+        self.assertIn("★当前最高观察：BTCUSDT 90/100", msg)
+        self.assertIn("策略2 12/27 ★当前最高观察", msg)
+        self.assertIn("[品种] BTC ★", msg)
+        self.assertNotIn("策略3 12/27 ★", msg)
 
     def test_missing_btc_or_eth_details_fails_loudly(self):
         data = scan_data()
