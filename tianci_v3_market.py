@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Tianci V3 full-market, clear Telegram report (read-only).
+"""Historical four-card preview (read-only, not in the scheduled workflow).
+
+Kept only for manual inspection.  The automatic full-market workflow has been
+restored to the original three separate detailed Telegram messages through
+``crypto-radar scan --notify telegram --notify-symbols ETHUSDT,BTCUSDT``.
+(The text below describes the retained manual preview.)
 
 Consumes the scanner's ``latest.json``.  The prominent score is the scanner's
 V3 observation score (0-100).  V2 strict BTC/ETH status is kept as a separate
