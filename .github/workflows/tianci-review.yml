@@ -49,7 +49,8 @@ jobs:
         shell: bash
         env:
           TG_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
+          TG_OWNER_ID: ${{ secrets.TG_CHAT_ID }}
           SYMBOLS: ETH,BTC
           MIN_SCORE: "75"
           EXCHANGE: AUTO
@@ -603,24 +604,29 @@ jobs:
           def telegram(msg):
               token=os.getenv("TG_BOT_TOKEN","").strip()
               chat=os.getenv("TG_CHAT_ID","").strip()
-              if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+",token) or not re.fullmatch(r"[1-9][0-9]*",chat):
+              chats=[x.strip() for x in chat.split(",") if x.strip()]
+              if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+",token) or not chats or any(not re.fullmatch(r"[1-9][0-9]*",c) for c in chats):
                   raise ValueError("请设置 TG_BOT_TOKEN 与个人正整数 TG_CHAT_ID")
-              try:
-                  payload=urllib.parse.urlencode(dict(chat_id=chat,text=msg[:4090])).encode()
-                  req=urllib.request.Request("https://api.telegram.org/bot"+token+"/sendMessage",
-                                             data=payload,headers={"Content-Type":"application/x-www-form-urlencoded",
-                                                                    "User-Agent":"tianci-v3r-bot/1.0"})
-                  with urllib.request.urlopen(req,timeout=12) as r:
-                      result=json.load(r)
-                      if not result.get("ok"):
-                          raise ValueError("API not ok: "+str(result.get("description",""))[:120])
-              except urllib.error.HTTPError as exc:
-                  detail=""
-                  try: detail=str(json.loads(exc.read().decode("utf-8","replace")).get("description",""))[:120]
-                  except Exception: pass
-                  raise RuntimeError(f"Telegram HTTP {exc.code}: {detail}") from None
-              except Exception as exc:
-                  raise RuntimeError(f"Telegram send failed: {type(exc).__name__}: {str(exc)[:160]}") from None
+              errors=[]; delivered=0
+              for target in chats:
+                  try:
+                      payload=urllib.parse.urlencode(dict(chat_id=target,text=msg[:4090])).encode()
+                      req=urllib.request.Request("https://api.telegram.org/bot"+token+"/sendMessage",
+                                                 data=payload,headers={"Content-Type":"application/x-www-form-urlencoded",
+                                                                        "User-Agent":"tianci-v3r-bot/1.0"})
+                      with urllib.request.urlopen(req,timeout=12) as r:
+                          result=json.load(r)
+                      if result.get("ok"): delivered+=1
+                      else: errors.append("API not ok: "+str(result.get("description",""))[:120])
+                  except urllib.error.HTTPError as exc:
+                      detail=""
+                      try: detail=str(json.loads(exc.read().decode("utf-8","replace")).get("description",""))[:120]
+                      except Exception: pass
+                      errors.append(f"HTTP {exc.code}: {detail}")
+                  except Exception as exc:
+                      errors.append(f"{type(exc).__name__}: {str(exc)[:160]}")
+              if not delivered:
+                  raise RuntimeError("; ".join(errors)[:300] or "Telegram send failed")
 
           def out_file(key,text):
               path=os.getenv(key)
@@ -770,7 +776,7 @@ jobs:
               offset=int(state.get("offset",0))
               rows=get_commands(offset,timeout)
               if not rows: return
-              owner=os.environ["TG_CHAT_ID"].strip()
+              owner=(os.environ.get("TG_OWNER_ID") or os.environ["TG_CHAT_ID"]).strip()
               commands=[]
               for u in rows:
                   msg=u.get("message",{})
