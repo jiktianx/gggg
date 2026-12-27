@@ -771,20 +771,20 @@ def _full_strict_message(payload: dict[str, Any], alert_mode: bool) -> str:
         lines.append(f"关键位置：支撑 {sup}｜压力 {res}")
         best = result.get("best") or {}
         rows = result.get("rows") or []
-        score_prefix = "最高V2分" if is_alert else "四单中相对最高分（未过门槛，无方向含义）"
+        score_prefix = "最高V2分" if is_alert else "★四单中相对最高分（未过门槛，无方向含义）"
         lines.append(
             f"{score_prefix}：{best.get('score', '—')}/100 {best.get('name', '—')}"
             f"（{'多' if best.get('direction') == 1 else '空'}）｜阶段{best.get('stage', '—')} {best.get('msg', '—')}"
         )
         if not is_alert:
             lines.append("多空说明：四单同时含多空候选；最高分只是本轮相对排序，不是方向判断。")
-            lines.append("星标仅用于“已通过全部硬门槛”的正式提醒；本轮未通过，不加星标。")
+            lines.append("★仅表示四单内相对最高分，不代表方向或通过硬门槛。")
         lines.append("四单单点（仅观察，不是同时下单）：")
         for i, row in enumerate(rows, 1):
             if "entry" not in row:
                 lines.append(f"{i}. {row.get('name', '—')}：无独立结构位｜{row.get('score', 0)}分")
                 continue
-            star = "★" if (is_alert and row is best) else ""
+            star = "★" if row is best else ""
             lines.append(
                 f"{i}. {star}{row.get('name', '—')}（{'多' if row.get('direction') == 1 else '空'}）"
                 f"入场{_fmt(row.get('entry'))}（距现价{_move_pct(row.get('entry'), result.get('price'))}）"
