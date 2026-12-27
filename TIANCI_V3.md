@@ -1,0 +1,63 @@
+# 天赐 V3 · V2严格层自动复核与推送
+
+**状态：** 已接入本仓库的 GitHub Actions，工作流 `.github/workflows/tianci-v3.yml`。只读公开行情，不下单、不接账户。  
+**入口：** [tianci_v3.py](tianci_v3.py)；**回放：** [replay_dual.py](replay_dual.py)；**测试：** [tests/test_tianci_v3.py](tests/test_tianci_v3.py)。
+
+## 1. 它做什么
+
+它把**原 V2 严格层**与**雷达观察层**彻底分开：
+
+- 严格层沿用 `crypto_radar/v2.py` 的冻结规则，只覆盖 BTC/ETH：
+  - BTC：止损350点、TP1 600点、TP2 750点；
+  - ETH：止损12点、TP1 20点、TP2 25点；
+  - 100分七项权重、75分门槛、4H结构+EMA同向、1H反向延续否决、清扫→15M收回→独立5M首次复测、止损包极值、TP1前阻挡等硬过滤。
+- 只有 `valid=True && qualified=True && selected.ok=True && stage==3` 的 `selected` 才可能进 `alert_payload.plans`；`best`、落选候选和未通过硬条件行永远只是观察层。
+- 全市场雷达的 EasiCoin 百分比止损/仓位、AiCoin 清算段、自定义评分属于**另一个观察层**，不混入 V2 分。
+
+原有 V2 默认窗口是每周期120–200根；本仓库/用户最新口径为 **4H150 / 1H200 / 15M250 / 5M300**。这被明确标为“适配版窗口”，不宣称与最初基准完全一致。
+
+## 2. 自动检测与推送
+
+工作流 `天赐 V3 · 自动复核与推送`：
+
+- 定时：`1-59/5 * * * *`（每5分钟触发是名义值；GitHub 实际可能延后/合并）；
+- 手动：Actions → `tianci-v3.yml` → Run workflow；`test_message=true` 只发一条 Telegram 连通性测试，不读取行情；
+- 取数：`--exchange auto`（优先 Binance，所有标的无效才回退 OKX）；
+- 预算：每30分钟最多一条简报；出现新的、满足全部硬条件的 `selected` 时立即推送一次“严格层通过”提示，并通过稳定 `plan_id` 去重；没有合格方案时为观望简报；超时旧信号不补发。
+
+在 GitHub Actions 中使用的 Secrets 名称（不输出其值）：
+
+- `TELEGRAM_BOT_TOKEN`：与新版雷达共用的 Bot；
+- `TELEGRAM_CHAT_ID`，回退 `TG_CHAT_ID`。
+
+定时任务把通知去重状态存到 `.tianci_v3/state.json`，通过 Actions cache 跨运行恢复。缓存丢失时最多补发一次当前简报，不影响只读数据或原扫描。工作流不写仓库，只上传 `reports-v3/` artifact（14天）。
+
+### 手动命令
+
+```bash
+python tianci_v3.py scan --exchange auto --output-dir reports-v3
+python tianci_v3.py scan --exchange auto --output-dir reports-v3 \
+  --notify telegram --state-file .tianci_v3/state.json --report-minutes 30
+python tianci_v3.py test-telegram
+python -m unittest discover -s tests -q
+python replay_dual.py --timestamps 81 --output-dir reports-v3
+```
+
+输出：`reports-v3/v3_latest.md`（中文复核）与 `v3_latest.json`（完整证据）；通知流程另外保留实际发送的 `v3_latest_telegram.txt`。
+
+## 3. 关键守卫（与旧实现相比新增/修正）
+
+1. **150秒新鲜度硬闸门**：`cut_ms` 是已收盘5M边界，网络请求结束后才计算 `decision_ms`。年龄超过150秒或跨5M只列 `qualified_plans`，不允许 `ALERT`、不补发旧信号。
+2. **同根K线歧义**：同一根5M同时触及入场与止损/目标时，OHLC 无法判定先后，状态为 `AMBIGUOUS`，不算干净成交、TP或止损。
+3. **资金费率**：Binance 与 OKX 当前 Funding 都读取并检查3分钟时效；缺失或过期明确标记，不伪装成0。
+4. **auto 回退**：Binance 全标的无有效结果时切换到 OKX，并记录 `fallback_notes`。
+5. **全局唯一**：按规则分高、距离入场近、symbol排序，只推送第1名合格候选；其余合格候选仍在 `suppressed_other_qualified` 供审计。
+6. **测试**：仓库全量测试通过（含28项 V3 专属测试：时效边界、择优、资金、同根歧义、扫描、Telegram去重）。
+
+## 4. 必须保留的边界
+
+- 规则分是规则匹配度，不是胜率；没有历史胜率校准、没有收益/胜率回测。
+- 仅闭合K线；未计手续费、资金费、滑点、真实强平和实时守卫。
+- 原 `crypto-radar scheduled scan` 的全市场观察与 V3 严格层是两条线；V3 不把雷达自定义高分当 V2 合格。
+- 旧 `.github/workflows/tianci.yml` 保留作文件历史；若其 schedule 与新的 V3 自动推送重复，以新的 V3 工作流为准（是否停用见 Actions 页面与部署记录）。
+- 仅研究复核，不构成投资建议；没有任何账户或下单接口。
