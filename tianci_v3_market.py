@@ -195,7 +195,6 @@ def build_strategy_card(
     if entry is None or stop is None or tp1 is None:
         raise ValueError(f"{detail.get('symbol')}: 缺少入场/止损/止盈")
     risk = abs(entry - stop)
-    tp2 = (entry + risk * 2.0) if side_cn == "多" else (entry - risk * 2.0)
     symbol = str(detail.get("symbol", "—"))
     base = symbol[:-4] if symbol.endswith("USDT") else symbol
     margin_pct = _finite(pos.get("margin_pct_of_equity"))
@@ -207,13 +206,10 @@ def build_strategy_card(
     tp1_usdt = _finite(pos.get("take_profit_usdt"))
     stop_roi = (stop_usdt / margin * 100.0) if (margin and stop_usdt is not None) else None
     tp1_roi = (tp1_usdt / margin * 100.0) if (margin and tp1_usdt is not None) else None
-    tp2_roi = (abs(tp2 - entry) / entry * leverage * 100.0) if leverage and entry else None
     stop_roi_text = f"（保证金约-{abs(stop_roi):.1f}%）" if stop_roi is not None else ""
-    tp_roi_text = (
-        f"（保证金约{tp1_roi:+.1f}%|{tp2_roi:+.1f}%，毛利）"
-        if tp1_roi is not None and tp2_roi is not None
-        else ""
-    )
+    tp_roi_text = f"（保证金约{tp1_roi:+.1f}%，毛利）" if tp1_roi is not None else ""
+    rr_value = rr1 if rr1 is not None else (abs(tp1 - entry) / risk if risk else None)
+    rr_text = f"{rr_value:.2f}" if rr_value is not None else "—"
     lines = [
         f"策略{index} {date_text}" + (" ★当前最高观察" if highlight else ""),
         f"[品种] {base}" + (" ★" if highlight else ""),
@@ -222,7 +218,8 @@ def build_strategy_card(
         "[模式] 易币全仓/分仓模式挂单",
         f"[入场位置] {_fmt(entry)}±1%（{_price_like(entry * 0.99, entry)}—{_price_like(entry * 1.01, entry)}）",
         f"[止损] {_fmt(stop)}{stop_roi_text}",
-        f"[止盈] {_fmt(tp1)}|{_fmt(tp2)}{tp_roi_text}",
+        f"[止盈] {_fmt(tp1)}{tp_roi_text}",
+        f"[盈亏比] 1:{rr_text}",
         f"[仓位] {margin_pct_text}%（{leverage_text}倍杠杆）",
         "优先第一止盈位，格局的记得减仓推保护",
         f"[评分] V3 {int(detail.get('score') or 0)}/100（{detail.get('status', '—')}）",
@@ -317,7 +314,7 @@ def build_market_message(data: dict[str, Any]) -> str:
         f"本次3个品种：ETH、BTC（固定）＋{alt.get('symbol', '—')}（非ETH/BTC最高分 {alt_score}）",
         f"★当前最高观察：{highest.get('symbol', '—')} {highest.get('score', '—')}/100"
         + ("（已过全部硬门槛）" if highest_gate else "（未过全部硬门槛，仅观察）"),
-        "保证金%是杠杆放大的毛利，未扣手续费/资金费/滑点/强平；TP2按2R参考。",
+        "盈亏比固定1:1.5，只有单一TP1，不设2R延伸；保证金%为毛利，未扣手续费/资金费/滑点/强平。",
         "未过硬门槛只观察，触发前不直接进场。",
         "",
     ]
