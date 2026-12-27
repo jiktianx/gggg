@@ -21,6 +21,7 @@
 工作流 `天赐 V3 · 自动复核与推送`：
 
 - 定时：`1-59/5 * * * *`（每5分钟触发是名义值；GitHub 实际可能延后/合并）；
+- 兜底：`workflow_run` 在既有的 `crypto-radar scheduled scan` 完成后自动触发 V3（该 cron 已运行很久）；同一通知窗口受状态缓存的最小间隔约束，不会和 schedule 重复刷屏；
 - 手动：Actions → `tianci-v3.yml` → Run workflow；`test_message=true` 只发一条 Telegram 连通性测试，不读取行情；
 - 取数：`--exchange auto`（优先 Binance，所有标的无效才回退 OKX）；
 - 频率：每15分钟窗口最多一条**V2完整点位卡**简报；出现新的、满足全部硬条件的 `selected` 时立即推送一次“严格层通过”提示，并通过稳定 `plan_id` 去重；没有合格方案时仍显示四个单点、关键位、触发与失效，超时旧信号不补发。
@@ -54,7 +55,7 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 3. **资金费率**：Binance 与 OKX 当前 Funding 都读取并检查3分钟时效；缺失或过期明确标记，不伪装成0。
 4. **auto 回退**：Binance 全标的无有效结果时切换到 OKX，并记录 `fallback_notes`。
 5. **全局唯一**：按规则分高、距离入场近、symbol排序，只推送第1名合格候选；其余合格候选仍在 `suppressed_other_qualified` 供审计。
-6. **测试**：仓库全量测试通过（含28项 V3 专属测试：时效边界、择优、资金、同根歧义、扫描、Telegram去重）。
+6. **测试**：仓库全量测试通过（含29项 V3 专属测试：时效边界、择优、资金、同根歧义、扫描、Telegram去重、跨窗口冷却）。
 
 ## 4. 必须保留的边界
 
@@ -67,7 +68,7 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 ## 5. 线上验收记录（2026-12-27）
 
 - 部署提交：`1b79812`（新增 `tianci_v3.py` / `replay_dual.py` / `tests/test_tianci_v3.py` / 本文件 / 新工作流；旧 V2 与雷达源码未改）。
-- 仓库全量测试：**62 项通过**（原有34项 + V3专属28项）。
+- 仓库全量测试：**63 项通过**（原有34项 + V3专属29项）。
 - Telegram 测试（workflow_dispatch `test_message=true`）：[run 52080065388](https://github.com/jiktianx/gggg/actions/runs/52080065388) 成功，日志 `telegram_test_sent=true`。
 - 第一次真实自动扫描：run 52080124737 成功；GitHub runner 上 Binance 返回 HTTP 451，V3 **实际回退到 OKX**，取到 BTC/ETH 两个有效结果，数据年龄77.1秒，`action=WAIT`（没有合格候选），`telegram_sent=brief`。报告附件已上传。
 - 去重验证：同一窗口再次 dispatch（run 52080187984）成功，`telegram_sent=none (dedupe/within brief slot)`，缓存状态被正确恢复。

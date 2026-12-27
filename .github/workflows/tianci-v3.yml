@@ -5,6 +5,12 @@ on:
     # Start one minute after each 5M close so a quick run can still be within
     # the original V2 150-second freshness window. GitHub may delay runs.
     - cron: "1-59/5 * * * *"
+  workflow_run:
+    # Reliability fallback: the radar schedule is already established. Run the
+    # strict-layer review after each successful radar scan as well; the state
+    # ledger enforces the minimum gap between periodic cards.
+    workflows: ["crypto-radar scheduled scan"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       test_message:

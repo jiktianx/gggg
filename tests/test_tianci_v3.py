@@ -451,6 +451,23 @@ class TestNotification(unittest.TestCase):
         assert message is not None
         self.assertIn("过期未发", message)
 
+    def test_brief_crossing_slot_boundary_respects_min_gap(self):
+        payload = self._payload(False)
+        near_boundary = CUT + 15 * 60_000 - 1_000
+        kind, message, state = v3.plan_notification(payload, {}, near_boundary, 15)
+        self.assertEqual(kind, "brief")
+        self.assertIsNotNone(message)
+        after_boundary = CUT + 15 * 60_000 + 1_000
+        kind2, message2, _ = v3.plan_notification(payload, state, after_boundary, 15)
+        self.assertIsNone(kind2)
+        self.assertIsNone(message2)
+        # A full report interval after the last send is allowed again.
+        kind3, message3, _ = v3.plan_notification(
+            payload, state, near_boundary + 15 * 60_000, 15
+        )
+        self.assertEqual(kind3, "brief")
+        self.assertIsNotNone(message3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

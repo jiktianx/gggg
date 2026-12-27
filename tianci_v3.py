@@ -880,12 +880,21 @@ def plan_notification(
             message = build_alert_message(payload)
             old["last_alert_plan_id"] = p.get("plan_id")
             old["last_alert_ms"] = int(now_ms)
+            old["last_sent_ms"] = int(now_ms)
         if slot is not None:
             old["last_brief_slot"] = slot
     elif report_minutes > 0 and old.get("last_brief_slot") != slot:
-        kind = "brief"
-        message = build_brief_message(payload)
-        old["last_brief_slot"] = slot
+        last_sent = _finite(old.get("last_sent_ms"))
+        gap_ok = (
+            last_sent is None
+            or int(now_ms) - int(last_sent) >= report_minutes * 60_000
+            or int(now_ms) < int(last_sent)
+        )
+        if gap_ok:
+            kind = "brief"
+            message = build_brief_message(payload)
+            old["last_brief_slot"] = slot
+            old["last_sent_ms"] = int(now_ms)
     old["last_scan_ms"] = int(now_ms)
     old["last_action"] = alert.get("action")
     return kind, message, old
