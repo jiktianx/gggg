@@ -49,7 +49,7 @@ jobs:
         shell: bash
         env:
           TG_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           SYMBOLS: ETH,BTC
           MIN_SCORE: "75"
           EXCHANGE: AUTO
@@ -606,11 +606,21 @@ jobs:
               if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+",token) or not re.fullmatch(r"[1-9][0-9]*",chat):
                   raise ValueError("请设置 TG_BOT_TOKEN 与个人正整数 TG_CHAT_ID")
               try:
-                  payload=urllib.parse.urlencode(dict(chat_id=chat,text=msg)).encode()
-                  with urllib.request.urlopen("https://api.telegram.org/bot"+token+"/sendMessage",payload,timeout=12) as r:
-                      if not json.load(r).get("ok"): raise ValueError()
-              except Exception:
-                  raise RuntimeError("Telegram 发送未确认，请检查私聊授权、密钥和网络") from None
+                  payload=urllib.parse.urlencode(dict(chat_id=chat,text=msg[:4090])).encode()
+                  req=urllib.request.Request("https://api.telegram.org/bot"+token+"/sendMessage",
+                                             data=payload,headers={"Content-Type":"application/x-www-form-urlencoded",
+                                                                    "User-Agent":"tianci-v3r-bot/1.0"})
+                  with urllib.request.urlopen(req,timeout=12) as r:
+                      result=json.load(r)
+                      if not result.get("ok"):
+                          raise ValueError("API not ok: "+str(result.get("description",""))[:120])
+              except urllib.error.HTTPError as exc:
+                  detail=""
+                  try: detail=str(json.loads(exc.read().decode("utf-8","replace")).get("description",""))[:120]
+                  except Exception: pass
+                  raise RuntimeError(f"Telegram HTTP {exc.code}: {detail}") from None
+              except Exception as exc:
+                  raise RuntimeError(f"Telegram send failed: {type(exc).__name__}: {str(exc)[:160]}") from None
 
           def out_file(key,text):
               path=os.getenv(key)
@@ -836,7 +846,8 @@ jobs:
                   save_state(state)
               if tg:
                   try: status=notify(state,reports,cut,src,msg,new,threshold,manual)
-                  except Exception:
+                  except Exception as exc:
+                      print("Telegram或状态保存失败详情:",type(exc).__name__,str(exc)[:300],flush=True)
                       status="Telegram 发送或保存状态失败，请检查密钥、网络及配置"
                       failure=True
               if now()-cut>150000:
