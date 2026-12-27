@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -169,6 +170,19 @@ class TestMarketCard(unittest.TestCase):
             self.assertEqual(result["summary"]["selected"][2]["symbol"], "ARBUSDT")
             self.assertTrue((out / "v3_market_latest_telegram.txt").is_file())
             self.assertIn("[品种] ARB", (out / "v3_market_latest_telegram.txt").read_text(encoding="utf-8"))
+
+    def test_manual_force_can_send_outside_the_15_minute_window(self):
+        boundary = (1_800_000_000_000 // (15 * 60_000)) * (15 * 60_000)
+        now = boundary + 60_000
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "latest.json"
+            source.write_text(json.dumps(scan_data(), ensure_ascii=False), encoding="utf-8")
+            state = Path(td) / "state.json"
+            state.write_text(json.dumps({"last_slot": now // (15 * 60_000), "last_sent_ms": now}))
+            with patch.object(v3m, "send_telegram", return_value=True) as mocked:
+                result = v3m.run(source, None, "telegram", state, 15, now, force=True)
+            self.assertTrue(result["sent"])
+            mocked.assert_called_once()
 
     def test_okx_taker_volume_column_order(self):
         client = OKXFutures()

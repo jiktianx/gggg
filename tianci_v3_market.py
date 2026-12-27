@@ -363,6 +363,7 @@ def run(
     state_file: str | Path | None = None,
     report_minutes: int = 15,
     now_ms: int | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     data = json.loads(Path(source).read_text(encoding="utf-8"))
     message = build_market_message(data)
@@ -371,10 +372,14 @@ def run(
     state = _load_state(state_file)
     due, next_state = push_due(state, now, report_minutes)
     sent = False
-    if notify == "telegram" and due:
+    if notify == "telegram" and (due or force):
         if not send_telegram(message):
             raise RuntimeError("Telegram 未配置")
         sent = True
+        if force and not due:
+            if report_minutes > 0:
+                next_state["last_slot"] = now // (report_minutes * 60_000)
+            next_state["last_sent_ms"] = now
     if output_dir is not None:
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -396,11 +401,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--notify", choices=["none", "telegram"], default="none")
     parser.add_argument("--state-file")
     parser.add_argument("--report-minutes", type=int, default=15)
+    parser.add_argument("--force", action="store_true", help="仅手动：忽略15分钟去重，立即发送")
     args = parser.parse_args(argv)
     try:
         result = run(
             args.from_json, args.output_dir, args.notify, args.state_file,
-            args.report_minutes,
+            args.report_minutes, force=args.force,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"V3_MARKET_ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)

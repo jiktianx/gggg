@@ -7,6 +7,10 @@ on:
         description: '仅测试私聊，跳过行情。需要收到报告请保持不勾选'
         type: boolean
         default: false
+      force_push:
+        description: '手动强制发送本次V3三品种卡（忽略15分钟去重）'
+        type: boolean
+        default: false
   schedule:
     # Every 15 minutes. GitHub may delay scheduled jobs at times of load.
     - cron: "*/15 * * * *"
@@ -61,12 +65,14 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
           PYTHONUTF8: "1"
         run: |
+          FORCE_ARG=""
+          if [ "${{ inputs.force_push }}" = "true" ]; then FORCE_ARG="--force"; fi
           python tianci_v3_market.py \
             --from-json reports/latest.json \
             --output-dir reports \
             --notify telegram \
             --state-file .tianci_v3_market/state.json \
-            --report-minutes 15
+            --report-minutes 15 $FORCE_ARG
 
       - name: Save V3 market notification state
         if: ${{ always() && inputs.test_message != true && hashFiles('.tianci_v3_market/state.json') != '' }}
