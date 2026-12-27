@@ -55,8 +55,8 @@ python -m unittest discover -s tests -q
 
 新增工作流防回归测试：`.github/workflows/scan.yml` 必须保留 `--notify telegram`、`--alert-min-score 0`、`--notify-symbols ETHUSDT,BTCUSDT`，且不得再调用 `tianci_v3_market.py`、不得生成合并卡状态文件。
 
-## 5. V3专用机器人（待配置）
+## 5. V3专用机器人（已配置）
 
-`scan.yml` 和 `tianci-v3.yml` 现在优先读取 `secrets.V3_TG_BOT_TOKEN` / `secrets.V3_TG_CHAT_ID`，未配置时回退现有 `TELEGRAM_*` / `TG_CHAT_ID`，因此配置前推送不会中断。
+已创建 Telegram 机器人 **[@tianci_v3_alerts_bot](https://t.me/tianci_v3_alerts_bot)**（名称：天赐 V3 通知），并设置仓库 Secrets `V3_TG_BOT_TOKEN` 与 `V3_TG_CHAT_ID`。`scan.yml` 和 `tianci-v3.yml` 优先读取这两个 Secrets，未配置时回退现有 `TELEGRAM_*` / `TG_CHAT_ID`。
 
-新建 Telegram 机器人只能在 BotFather 中由你的账号创建：`@BotFather → /newbot`，然后把新机器人 token 加到 GitHub Secrets 的 `V3_TG_BOT_TOKEN`，并给新机器人点 Start。若新机器人的会话 ID 与现有私聊不同，再添加 `V3_TG_CHAT_ID`。两条V3工作流的下一次运行会自动改用新机器人，调度未改。
+验收：全网扫描 run #111 的三条独立专单（全市场最优、ETHUSDT专单、BTCUSDT专单）和严格诊断 run #25 的简报均通过新机器人发送成功。
