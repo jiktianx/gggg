@@ -59,5 +59,15 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 - 规则分是规则匹配度，不是胜率；没有历史胜率校准、没有收益/胜率回测。
 - 仅闭合K线；未计手续费、资金费、滑点、真实强平和实时守卫。
 - 原 `crypto-radar scheduled scan` 的全市场观察与 V3 严格层是两条线；V3 不把雷达自定义高分当 V2 合格。
-- 旧 `.github/workflows/tianci.yml` 保留作文件历史；若其 schedule 与新的 V3 自动推送重复，以新的 V3 工作流为准（是否停用见 Actions 页面与部署记录）。
+- 旧 `.github/workflows/tianci.yml` 文件保留作回滚；它的 schedule 在 V3 首次验证成功后已禁用，避免两份 V2 严格层都推送30分钟简报。旧 `crypto-radar scheduled scan` 观察层仍 active。
 - 仅研究复核，不构成投资建议；没有任何账户或下单接口。
+
+## 5. 线上验收记录（2026-12-27）
+
+- 部署提交：`1b79812`（新增 `tianci_v3.py` / `replay_dual.py` / `tests/test_tianci_v3.py` / 本文件 / 新工作流；旧 V2 与雷达源码未改）。
+- 仓库全量测试：**62 项通过**（原有34项 + V3专属28项）。
+- Telegram 测试（workflow_dispatch `test_message=true`）：[run 52080065388](https://github.com/jiktianx/gggg/actions/runs/52080065388) 成功，日志 `telegram_test_sent=true`。
+- 第一次真实自动扫描：run 52080124737 成功；GitHub runner 上 Binance 返回 HTTP 451，V3 **实际回退到 OKX**，取到 BTC/ETH 两个有效结果，数据年龄77.1秒，`action=WAIT`（没有合格候选），`telegram_sent=brief`。报告附件已上传。
+- 去重验证：同一30分钟窗口再次 dispatch（run 52080187984）成功，`telegram_sent=none (dedupe/within brief slot)`，缓存状态被正确恢复。
+- 旧 `天赐 · 1模式自动监测 V2` workflow：在 V3 验证成功后由 Actions 设置 **disabled_manually**；文件未删，需要时可手动重新启用。原 `crypto-radar scheduled scan` 保持 active。
+- `schedule: "1-59/5 * * * *"` 已注册且 workflow 为 active；GitHub 对 scheduled workflow 有排队延迟（该仓库历史实测约35–50分钟），实际定时触发时间以 Actions 运行记录为准，不等同于“每5分钟必跑”。手动 dispatch 已完整验证扫描→Telegram→artifact→状态缓存全链路。
