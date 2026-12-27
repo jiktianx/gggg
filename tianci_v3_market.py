@@ -241,7 +241,11 @@ def build_market_message(data: dict[str, Any]) -> str:
                 f"{_fmt(pos.get('leverage'), 2)}x = 名义{_fmt(pos.get('notional_usdt'), 2)}U｜"
                 f"止损{_fmt(pos.get('stop_loss_usdt'), 2)}U｜止盈{_fmt(pos.get('take_profit_usdt'), 2)}U"
             )
-    lines += ["", _v2_line(data), "高分只代表观察优先级，不等于胜率或执行单；仅研究复核。"]
+    lines += [
+        "",
+        _v2_line(data),
+        "以上为条件观察：未过全部硬门槛不入场，触发前不直接进场；高分不等于胜率或执行单。",
+    ]
     return "\n".join(lines)[:4090]
 
 
