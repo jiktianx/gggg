@@ -51,27 +51,27 @@ def detail(symbol: str, score: int, aligned: bool = True, gate: bool = False,
         },
         "position_management": {
             "margin_per_trade_usdt": 100, "leverage": 50, "notional_usdt": 5000,
-            "stop_loss_usdt": 120, "take_profit_usdt": 180,
+            "margin_pct_of_equity": 1.0, "stop_loss_usdt": 120, "take_profit_usdt": 180,
         },
     }
 
 
 def scan_data() -> dict:
-    top = detail("ARBUSDT", 77, aligned=False, gate=False, kind="回踩确认多", side="long")
-    aligned = detail("ONDOUSDT", 68, aligned=True, gate=False)
-    aligned2 = detail("BCHUSDT", 68, aligned=True, gate=False)
+    arb = detail("ARBUSDT", 83, aligned=False, gate=False, kind="回踩确认多", side="long")
+    btc = detail("BTCUSDT", 80, aligned=True, gate=False, kind="回踩确认多", side="long")
+    eth = detail("ETHUSDT", 77, aligned=True, gate=False)
     return {
         "meta": {
             "now_cst": "2026-12-27 16:02:13 UTC+8", "provider": "okx",
             "analyzed": 155, "eligible": 40,
         },
-        "top_details": [top, aligned, aligned2],
+        "top_details": [arb, btc, eth],
+        "required_symbol_details": [btc, eth],
         "leaderboard_top50": [
-            {"symbol": "ARBUSDT", "score": 77},
-            {"symbol": "ETHUSDT", "score": 76},
-            {"symbol": "ONDOUSDT", "score": 68},
+            {"symbol": "ARBUSDT", "score": 83},
+            {"symbol": "BTCUSDT", "score": 80},
+            {"symbol": "ETHUSDT", "score": 77},
         ],
-        "direction_aligned_top_details": [aligned, aligned2],
         "tianci_v2": [
             {"symbol": "BTCUSDT", "qualified": False, "selected": None},
             {"symbol": "ETHUSDT", "qualified": False, "selected": None},
@@ -80,45 +80,54 @@ def scan_data() -> dict:
 
 
 class TestMarketCard(unittest.TestCase):
-    def test_preferred_is_4h_aligned_not_highest_countertrend(self):
+    def test_three_strategy_cards_are_eth_btc_and_top_alt(self):
         msg = v3m.build_market_message(scan_data())
-        self.assertIn("★ 4H顺势最高分观察｜ONDOUSDT · 反弹受阻空 · 做空", msg)
-        self.assertIn("全市场最高分：ARBUSDT 77", msg)
-        self.assertIn("不因高分绕过方向闸门", msg)
-        self.assertIn("① 4H方向｜下跌趋势", msg)
-        self.assertIn("② 1H结构｜高点降低、低点降低", msg)
+        self.assertEqual(msg.count("策略1 12/27"), 1)
+        self.assertEqual(msg.count("策略2 12/27"), 1)
+        self.assertEqual(msg.count("策略3 12/27"), 1)
+        self.assertIn("[品种] ETH", msg)
+        self.assertIn("[品种] BTC", msg)
+        self.assertIn("[品种] ARB", msg)
+        self.assertIn("非ETH/BTC最高分 83", msg)
+        self.assertIn("[模式] 易币全仓/分仓模式挂单", msg)
+        self.assertIn("[入场位置] 10±1%（9.9—10.1）", msg)
+        self.assertIn("[止损] 10.2", msg)
+        self.assertIn("[止盈] 9.7|9.6", msg)
+        self.assertIn("[仓位] 1%（50倍杠杆）", msg)
+        self.assertIn("优先第一止盈位，格局的记得减仓推保护", msg)
+        self.assertIn("4H方向：下跌趋势", msg)
+        self.assertIn("1H结构：高点降低、低点降低", msg)
         self.assertIn("压力 10.08 / 10.16｜支撑 9.92 / 9.85", msg)
-        self.assertIn("③ 15M区间｜9.8—10.2｜位置 63%", msg)
-        self.assertIn("④ 5M精准入场｜短线走弱：单点 10", msg)
-        self.assertIn("止损 10.2｜止盈 9.7｜盈亏比 1:1.50", msg)
+        self.assertIn("15M区间：9.8—10.2｜位置 63%", msg)
+        self.assertIn("触发：反弹至10.0附近假突破", msg)
+        self.assertIn("失效：15M收盘站上 10.1 取消，不反手", msg)
         self.assertIn("评分拆解：", msg)
         self.assertIn("未过硬门槛：\n• 入场距现价过近", msg)
         self.assertIn("V2严格层（BTC/ETH）：观望", msg)
+        self.assertIn("[执行状态] 未过全部硬门槛，仅观察", msg)
         self.assertLessEqual(len(msg), 4090)
 
-    def test_top5_lists_show_full_market_scope(self):
+    def test_summary_lists_exactly_three_roles(self):
         summary = v3m.build_market_summary(scan_data())
         self.assertEqual(summary["analyzed"], 155)
         self.assertEqual(summary["eligible"], 40)
-        self.assertEqual([x["symbol"] for x in summary["aligned_top5"]], ["ONDOUSDT", "BCHUSDT"])
-        self.assertEqual(summary["preferred"]["symbol"], "ONDOUSDT")
-        self.assertEqual(summary["top_overall"]["symbol"], "ARBUSDT")
+        self.assertEqual([x["symbol"] for x in summary["selected"]], ["ETHUSDT", "BTCUSDT", "ARBUSDT"])
+        self.assertEqual([x["role"] for x in summary["selected"]], ["ETH固定", "BTC固定", "非ETH/BTC评分最高"])
 
-    def test_no_aligned_candidate_does_not_call_countertrend_a_preferred(self):
+    def test_missing_btc_or_eth_details_fails_loudly(self):
         data = scan_data()
-        data["direction_aligned_top_details"] = []
-        data["top_details"] = [detail("ARBUSDT", 77, aligned=False)]
-        msg = v3m.build_market_message(data)
-        self.assertIn("没有可列的首选观察", msg)
-        self.assertNotIn("★ 4H顺势最高分观察", msg)
+        data["required_symbol_details"] = [x for x in data["required_symbol_details"] if x["symbol"] != "BTCUSDT"]
+        data["top_details"] = [x for x in data["top_details"] if x["symbol"] != "BTCUSDT"]
+        with self.assertRaises(ValueError):
+            v3m.build_market_message(data)
 
     def test_gate_pass_label(self):
         data = scan_data()
-        data["direction_aligned_top_details"][0]["best_order"]["gate_passed"] = True
-        data["direction_aligned_top_details"][0]["best_order"]["gate_reasons"] = []
+        data["required_symbol_details"][0]["best_order"]["gate_passed"] = True
+        data["required_symbol_details"][0]["best_order"]["gate_reasons"] = []
         msg = v3m.build_market_message(data)
-        self.assertIn("已过全部硬门槛", msg)
-        self.assertNotIn("未过硬门槛，仅观察", msg)
+        self.assertIn("[执行状态] 已过全部硬门槛", msg)
+        self.assertEqual(msg.count("[执行状态] 未过全部硬门槛，仅观察"), 2)
 
     def test_due_interval_and_boundary_gap(self):
         # One second before a 15-minute slot boundary.
@@ -140,9 +149,10 @@ class TestMarketCard(unittest.TestCase):
             source.write_text(json.dumps(scan_data(), ensure_ascii=False), encoding="utf-8")
             out = Path(td) / "out"
             result = v3m.run(source, out, notify="none")
-        self.assertFalse(result["sent"])
-        # After temp cleanup only in-memory result remains; verify method contract.
-        self.assertEqual(result["summary"]["preferred"]["symbol"], "ONDOUSDT")
+            self.assertFalse(result["sent"])
+            self.assertEqual(result["summary"]["selected"][2]["symbol"], "ARBUSDT")
+            self.assertTrue((out / "v3_market_latest_telegram.txt").is_file())
+            self.assertIn("[品种] ARB", (out / "v3_market_latest_telegram.txt").read_text(encoding="utf-8"))
 
     def test_okx_taker_volume_column_order(self):
         client = OKXFutures()

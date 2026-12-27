@@ -488,6 +488,12 @@ def save_result(result: ScanResult, out_dir: str | Path) -> dict[str, Path]:
                 reverse=True,
             )[:10]
         ],
+        # V3 always pushes ETH and BTC plus one high-score supplement.  Their
+        # full details must be present even when they fall outside the raw
+        # top-10 leaderboard.
+        "required_symbol_details": [
+            x.full_dict() for x in result.results if x.symbol in {"BTCUSDT", "ETHUSDT"}
+        ],
         "tianci_v2": [a.v2 for a in v2_items],
         "aicoin_liquidation": [a.aicoin for a in result.results if a.aicoin],
     }
