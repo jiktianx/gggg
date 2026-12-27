@@ -390,7 +390,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"V3_MARKET_ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
-    print(f"v3_market due={result['due']} sent={result['sent']} preferred={(result['summary'].get('preferred') or {}).get('symbol')}")
+    selected = [x.get("symbol") for x in (result["summary"].get("selected") or [])]
+    print(f"v3_market due={result['due']} sent={result['sent']} selected={selected}")
     return 0
 
 
