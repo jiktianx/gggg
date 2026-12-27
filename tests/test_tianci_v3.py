@@ -491,6 +491,31 @@ class TestNotification(unittest.TestCase):
         self.assertEqual(kind3, "brief")
         self.assertIsNotNone(message3)
 
+    def test_stale_round_without_qualified_plans_does_not_send_brief(self):
+        res = result(qualified=False)
+        alert = v3.build_alert_payload([res], CUT + 150_001)
+        payload = {
+            "generated_at_ms": CUT + 150_001,
+            "exchange": "binance",
+            "freshness": alert["freshness"],
+            "alert_payload": alert,
+            "results": [res],
+        }
+        kind, message, _ = v3.plan_notification(payload, {}, CUT + 150_001, 15, force=True)
+        self.assertIsNone(kind)
+        self.assertIsNone(message)
+
+    def test_force_brief_ignores_cooldown_only_when_fresh(self):
+        payload = self._payload(False)
+        kind, message, state = v3.plan_notification(payload, {}, CUT + 1_000, 30)
+        self.assertEqual(kind, "brief")
+        self.assertIsNotNone(message)
+        forced_kind, forced_message, _ = v3.plan_notification(
+            payload, state, CUT + 2_000, 30, force=True
+        )
+        self.assertEqual(forced_kind, "brief")
+        self.assertIsNotNone(forced_message)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

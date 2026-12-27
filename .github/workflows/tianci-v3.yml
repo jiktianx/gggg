@@ -16,6 +16,10 @@ on:
         description: "仅测试 Telegram 私聊，跳过行情。需要复核报告请保持不勾选"
         type: boolean
         default: false
+      force_send:
+        description: "手动强制发本次严格诊断简报（忽略15分钟冷却；数据过期仍不发）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,12 +66,14 @@ jobs:
           if [ "${{ inputs.test_message }}" = "true" ]; then
             python tianci_v3.py test-telegram
           else
+            FORCE_ARG=""
+            if [ "${{ inputs.force_send }}" = "true" ]; then FORCE_ARG="--force-brief"; fi
             python tianci_v3.py scan \
               --exchange auto \
               --output-dir reports-v3 \
               --notify telegram \
               --state-file .tianci_v3/state.json \
-              --report-minutes 15
+              --report-minutes 15 $FORCE_ARG
           fi
 
       - name: Save V3 notification state

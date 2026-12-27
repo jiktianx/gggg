@@ -865,6 +865,7 @@ def plan_notification(
     state: dict[str, Any] | None,
     now_ms: int,
     report_minutes: int = 30,
+    force: bool = False,
 ) -> tuple[str | None, str | None, dict[str, Any]]:
     """Decide deduped Telegram push: alert on new plan, else periodic brief.
 
@@ -887,14 +888,19 @@ def plan_notification(
             old["last_sent_ms"] = int(now_ms)
         if slot is not None:
             old["last_brief_slot"] = slot
-    elif report_minutes > 0 and old.get("last_brief_slot") != slot:
+    elif report_minutes > 0 and (force or old.get("last_brief_slot") != slot):
         last_sent = _finite(old.get("last_sent_ms"))
         gap_ok = (
             last_sent is None
             or int(now_ms) - int(last_sent) >= report_minutes * 60_000
             or int(now_ms) < int(last_sent)
         )
-        if gap_ok:
+        fresh_ok = bool((payload.get("freshness") or {}).get("ok"))
+        # A stale round must not send a fresh-looking brief. The one allowed
+        # exception is an explanatory brief that explicitly says a qualified
+        # plan is now expired and was NOT sent.
+        may_brief = fresh_ok or bool(alert.get("qualified_plans"))
+        if (force or gap_ok) and may_brief:
             kind = "brief"
             message = build_brief_message(payload)
             old["last_brief_slot"] = slot
@@ -1029,6 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--notify", choices=["none", "telegram"], default="none")
     p.add_argument("--state-file", default=".tianci_v3/state.json")
     p.add_argument("--report-minutes", type=int, default=30)
+    p.add_argument("--force-brief", action="store_true", help="仅手动：跳过15分钟冷却；数据仍须新鲜")
     sub.add_parser("test-telegram", help="只发送一条Telegram测试，不读取行情")
     args = parser.parse_args(argv)
     if args.cmd == "test-telegram":
@@ -1069,7 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         state = load_notification_state(args.state_file)
         kind, message, new_state = plan_notification(
-            payload, state, payload["generated_at_ms"], args.report_minutes
+            payload, state, payload["generated_at_ms"], args.report_minutes, force=args.force_brief
         )
         if message is not None:
             (Path(args.output_dir) / "v3_latest_telegram.txt").write_text(
@@ -1089,7 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"telegram_sent={kind}")
         else:
             save_notification_state(args.state_file, new_state)
-            print("telegram_sent=none (dedupe/within brief slot)")
+            print("telegram_sent=none (dedupe/slot or stale)")
     return 0
 
 
