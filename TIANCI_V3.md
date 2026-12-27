@@ -65,4 +65,4 @@ python -m unittest discover -s tests -q
 | `.github/workflows/tianci-v3.yml` | [@tianci_v3_alerts_bot](https://t.me/tianci_v3_alerts_bot) · `V3_TG_BOT_TOKEN` | BTC/ETH 的 V2 严格诊断；未配置时回退 `TELEGRAM_BOT_TOKEN` |
 | `.github/workflows/tianci.yml` | 旧的“天赐”机器人 · `TG_BOT_TOKEN` | 旧的1模式历史监测 |
 
-`scan.yml` **不再**优先读取 `V3_TG_BOT_TOKEN`；`tianci-v3.yml` 继续优先使用它。这样原 `JiktianxCryptoRadarBot` 继续收到全市场三条消息，专用 V3 机器人继续发送严格诊断，两个都会用。`tianci-review.yml` 目前由仓库手动禁用，不属于当前自动推送。
+`scan.yml` **不再**优先读取 `V3_TG_BOT_TOKEN`；`tianci-v3.yml` 继续优先使用它。这样原 `JiktianxCryptoRadarBot` 继续收到全市场三条消息，专用 V3 机器人继续发送严格诊断，两个都会用。`V3_TG_CHAT_ID` 已加入两个 Telegram 账号的私聊 ID（逗号分隔），两个账号都已启动新机器人并收到绑定测试；后续严格诊断消息会同时发送给两个账号。`tianci-review.yml` 目前由仓库手动禁用，不属于当前自动推送。
