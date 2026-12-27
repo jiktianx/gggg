@@ -73,5 +73,6 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 - 第一次真实自动扫描：run 52080124737 成功；GitHub runner 上 Binance 返回 HTTP 451，V3 **实际回退到 OKX**，取到 BTC/ETH 两个有效结果，数据年龄77.1秒，`action=WAIT`（没有合格候选），`telegram_sent=brief`。报告附件已上传。
 - 去重验证：同一窗口再次 dispatch（run 52080187984）成功，`telegram_sent=none (dedupe/within brief slot)`，缓存状态被正确恢复。
 - 版式修复（按用户16:36反馈）：撤回上一版简略播报，恢复 V2 完整点位卡（commit `2175d69`）；run 52082616649 成功，`telegram_sent=brief`。该轮因距5M收盘237秒 > 150秒而明确“观望/不补发旧信号”，但保留了全部候选点位供研究阅读。
+- 自动接力验证：雷达的完成事件（run 52082823558）自动触发了 V3 的 workflow_run（run 52082887496，event=`workflow_run`，成功）；V3 轮年龄86.7秒、有效数据、`action=WAIT`（没有合格候选），并因15分钟冷却返回`telegram_sent=none`。这证明即使 GitHub 的 schedule 排队，仍有事件驱动的自动复核链路。
 - 旧 `天赐 · 1模式自动监测 V2` workflow：在 V3 验证成功后由 Actions 设置 **disabled_manually**；文件未删，需要时可手动重新启用。原 `crypto-radar scheduled scan` 保持 active。
 - `schedule: "1-59/5 * * * *"` 已注册且 workflow 为 active；GitHub 对 scheduled workflow 有排队延迟（该仓库历史实测约35–50分钟），实际定时触发时间以 Actions 运行记录为准，不等同于“每5分钟必跑”。手动 dispatch 已完整验证扫描→Telegram→artifact→状态缓存全链路。
