@@ -14,12 +14,24 @@ ROOT = Path(__file__).resolve().parents[1]
 class FullMarketNotificationWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = (ROOT / ".github" / "workflows" / "scan.yml").read_text(encoding="utf-8")
+        self.v3_workflow = (ROOT / ".github" / "workflows" / "tianci-v3.yml").read_text(encoding="utf-8")
         self.cli = (ROOT / "crypto_radar" / "cli.py").read_text(encoding="utf-8")
 
     def test_full_market_scan_uses_separate_legacy_messages(self):
         self.assertIn("--notify telegram", self.workflow)
         self.assertIn("--alert-min-score 0", self.workflow)
         self.assertIn("--notify-symbols ETHUSDT,BTCUSDT", self.workflow)
+
+    def test_full_market_scan_uses_the_original_cryptoradar_bot(self):
+        self.assertIn("TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}", self.workflow)
+        self.assertIn("TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}", self.workflow)
+        self.assertNotIn("secrets.V3_TG_BOT_TOKEN", self.workflow)
+
+    def test_v3_strict_workflow_keeps_the_dedicated_v3_bot(self):
+        self.assertIn(
+            "TELEGRAM_BOT_TOKEN: ${{ secrets.V3_TG_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}",
+            self.v3_workflow,
+        )
 
     def test_automatic_workflow_does_not_call_the_merged_four_card_pusher(self):
         self.assertNotIn("tianci_v3_market.py", self.workflow)

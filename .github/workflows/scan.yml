@@ -32,10 +32,11 @@ jobs:
 
       - name: Scan every active USDT perpetual and send separate alerts, or test Telegram
         env:
-          # Prefer the dedicated V3 Telegram bot once its token secret exists.
-          # Fall back to the current bot so pushes keep working until setup.
-          TELEGRAM_BOT_TOKEN: ${{ secrets.V3_TG_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.V3_TG_CHAT_ID || secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
+          # Keep the original CryptoRadar bot for this full-market workflow.
+          # The dedicated V3_TG_BOT_TOKEN belongs to the separate V2/V3 strict
+          # diagnostic workflow; it must not take over these three messages.
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
         run: |
           if [ "${{ inputs.test_message }}" = "true" ]; then
             crypto-radar test-telegram

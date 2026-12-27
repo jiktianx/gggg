@@ -6,7 +6,7 @@
 
 > 仅用于行情研究、扫描排序与复盘训练，不构成交易建议，不保证收益，**不会也不能代替用户下单**。模型评分不是胜率，不是交易信号保证。
 
-> **全网扫描推送（已恢复原格式）：** `.github/workflows/scan.yml` 每轮分开发送 **全市场最优单、ETHUSDT 专单、BTCUSDT 专单** 三条完整消息，保留原单点入场、止损止盈、EasiCoin保证金口径、触发/失效条件及 AiCoin 清算段。`tianci_v3_market.py` 的四卡合并版只保留为手动预览，不再由自动任务调用；说明见 [TIANCI_V3.md](TIANCI_V3.md)。
+> **全网扫描推送（已恢复原格式）：** `.github/workflows/scan.yml` 仍由 [JiktianxCryptoRadarBot](https://t.me/JiktianxCryptoRadarBot) 每轮分开发送 **全市场最优单、ETHUSDT 专单、BTCUSDT 专单** 三条完整消息，保留原单点入场、止损止盈、EasiCoin保证金口径、触发/失效条件及 AiCoin 清算段。`tianci_v3_market.py` 的四卡合并版只保留为手动预览，不再由自动任务调用；说明见 [TIANCI_V3.md](TIANCI_V3.md)。
 
 ## 1. 核心能力
 

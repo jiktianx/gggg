@@ -55,8 +55,14 @@ python -m unittest discover -s tests -q
 
 新增工作流防回归测试：`.github/workflows/scan.yml` 必须保留 `--notify telegram`、`--alert-min-score 0`、`--notify-symbols ETHUSDT,BTCUSDT`，且不得再调用 `tianci_v3_market.py`、不得生成合并卡状态文件。
 
-## 5. V3专用机器人（已配置）
+## 5. 三个机器人分别负责什么
 
-已创建 Telegram 机器人 **[@tianci_v3_alerts_bot](https://t.me/tianci_v3_alerts_bot)**（名称：天赐 V3 通知），并设置仓库 Secrets `V3_TG_BOT_TOKEN` 与 `V3_TG_CHAT_ID`。`scan.yml` 和 `tianci-v3.yml` 优先读取这两个 Secrets，未配置时回退现有 `TELEGRAM_*` / `TG_CHAT_ID`。
+已创建 V3 专用机器人 **[@tianci_v3_alerts_bot](https://t.me/tianci_v3_alerts_bot)**（名称：天赐 V3 通知），并设置 Secrets `V3_TG_BOT_TOKEN` 与 `V3_TG_CHAT_ID`。**但不能让它把原 `JiktianxCryptoRadarBot` 顶掉。** 现在按工作流拆分：
 
-验收：全网扫描 run #111 的三条独立专单（全市场最优、ETHUSDT专单、BTCUSDT专单）和严格诊断 run #25 的简报均通过新机器人发送成功。
+| 工作流 | 机器人 / Secret | 发送内容 |
+|---|---|---|
+| `.github/workflows/scan.yml` | [JiktianxCryptoRadarBot](https://t.me/JiktianxCryptoRadarBot) · `TELEGRAM_BOT_TOKEN` | 全网扫描的三条独立完整消息：全市场最优、ETHUSDT 专单、BTCUSDT 专单 |
+| `.github/workflows/tianci-v3.yml` | [@tianci_v3_alerts_bot](https://t.me/tianci_v3_alerts_bot) · `V3_TG_BOT_TOKEN` | BTC/ETH 的 V2 严格诊断；未配置时回退 `TELEGRAM_BOT_TOKEN` |
+| `.github/workflows/tianci.yml` | 旧的“天赐”机器人 · `TG_BOT_TOKEN` | 旧的1模式历史监测 |
+
+`scan.yml` **不再**优先读取 `V3_TG_BOT_TOKEN`；`tianci-v3.yml` 继续优先使用它。这样原 `JiktianxCryptoRadarBot` 继续收到全市场三条消息，专用 V3 机器人继续发送严格诊断，两个都会用。`tianci-review.yml` 目前由仓库手动禁用，不属于当前自动推送。
