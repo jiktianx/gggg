@@ -38,8 +38,25 @@ jobs:
       group: tianci-review-v3r
       cancel-in-progress: false
     steps:
+      - name: Restore V3-R bot state
+        uses: actions/cache/restore@v5
+        with:
+          path: review_v3r/.tianci/state.json
+          key: tianci-v3r-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            tianci-v3r-state-
       - name: review
         shell: bash
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
+          SYMBOLS: ETH,BTC
+          MIN_SCORE: "75"
+          EXCHANGE: AUTO
+          REPORT_MINUTES: "30"
+          NEAR_ALERTS: "true"
+          BOT_COMMANDS: "true"
+          PYTHONUTF8: "1"
         run: |
           set -euo pipefail
           mkdir -p review_v3r
@@ -1001,7 +1018,13 @@ jobs:
               return (f"AiCoin {s['scope']}：上方空单清算重点 {fmt(up)}；下方多单清算重点 {fmt(down)}。"
                       f"源venue={s['venue']}，页面价{s['price']:g}；{data['note']}")
           END_TC_SOURCE
-          python3 scanner.py --dry-run
+          python3 scanner.py
+      - name: Save V3-R bot state
+        if: always() && hashFiles('review_v3r/.tianci/state.json') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: review_v3r/.tianci/state.json
+          key: tianci-v3r-state-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v4
         with:
           name: strict-review
