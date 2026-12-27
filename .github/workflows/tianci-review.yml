@@ -751,8 +751,13 @@ jobs:
                       data=json.load(r)
                   if not data.get("ok"): raise ValueError()
                   return data["result"]
-              except Exception:
-                  raise RuntimeError("命令读取失败，请检查网络、机器人是否专用以及是否有其他轮询或 webhook") from None
+              except urllib.error.HTTPError as exc:
+                  detail=""
+                  try: detail=str(json.loads(exc.read().decode("utf-8","replace")).get("description",""))[:160]
+                  except Exception: pass
+                  raise RuntimeError(f"命令读取失败 HTTP {exc.code}: {detail}") from None
+              except Exception as exc:
+                  raise RuntimeError(f"命令读取失败 {type(exc).__name__}: {str(exc)[:160]}") from None
 
           def reply(cmd,snap):
               if cmd in ("/start","/help"):
@@ -920,7 +925,8 @@ jobs:
                               time.sleep(max(0,delay))
                               break
                           handle_commands(snap,min(20,max(0,int(delay)-8)) if args.loop else 0,sent and not args.loop)
-                      except Exception:
+                      except Exception as exc:
+                          print("Telegram 命令轮询失败详情:",type(exc).__name__,str(exc)[:300],flush=True)
                           warning="Telegram 命令轮询异常，未影响报告。请检查专用机器人是否已绑定 webhook 或有多个实例。"
                           print(warning,flush=True)
                           out_file("GITHUB_STEP_SUMMARY",warning)
