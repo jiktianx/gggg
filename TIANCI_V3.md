@@ -24,6 +24,7 @@
 - 手动：Actions → `tianci-v3.yml` → Run workflow；`test_message=true` 只发一条 Telegram 连通性测试，不读取行情；
 - 取数：`--exchange auto`（优先 Binance，所有标的无效才回退 OKX）；
 - 频率：每15分钟窗口最多一条**V2完整点位卡**简报；出现新的、满足全部硬条件的 `selected` 时立即推送一次“严格层通过”提示，并通过稳定 `plan_id` 去重；没有合格方案时仍显示四个单点、关键位、触发与失效，超时旧信号不补发。
+- 每条推送保留“开单分析·完整版1模式”的读法：5M收盘、数据源/年龄、4H/1H/15M/5M结论、支撑压力、四个单点的**入场/止损/TP1/TP2/评分/阶段/距现价**、最高候选的**触发/失效/未通过原因**，不再只发一行分数或一句观望。
 
 在 GitHub Actions 中使用的 Secrets 名称（不输出其值）：
 
@@ -44,6 +45,7 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 ```
 
 输出：`reports-v3/v3_latest.md`（中文复核）与 `v3_latest.json`（完整证据）；通知流程另外保留实际发送的 `v3_latest_telegram.txt`。
+实际 16:38 发送的完整版样例：[examples/v3_telegram_sample.txt](examples/v3_telegram_sample.txt)。
 
 ## 3. 关键守卫（与旧实现相比新增/修正）
 
@@ -69,5 +71,6 @@ python replay_dual.py --timestamps 81 --output-dir reports-v3
 - Telegram 测试（workflow_dispatch `test_message=true`）：[run 52080065388](https://github.com/jiktianx/gggg/actions/runs/52080065388) 成功，日志 `telegram_test_sent=true`。
 - 第一次真实自动扫描：run 52080124737 成功；GitHub runner 上 Binance 返回 HTTP 451，V3 **实际回退到 OKX**，取到 BTC/ETH 两个有效结果，数据年龄77.1秒，`action=WAIT`（没有合格候选），`telegram_sent=brief`。报告附件已上传。
 - 去重验证：同一窗口再次 dispatch（run 52080187984）成功，`telegram_sent=none (dedupe/within brief slot)`，缓存状态被正确恢复。
+- 版式修复（按用户16:36反馈）：撤回上一版简略播报，恢复 V2 完整点位卡（commit `2175d69`）；run 52082616649 成功，`telegram_sent=brief`。该轮因距5M收盘237秒 > 150秒而明确“观望/不补发旧信号”，但保留了全部候选点位供研究阅读。
 - 旧 `天赐 · 1模式自动监测 V2` workflow：在 V3 验证成功后由 Actions 设置 **disabled_manually**；文件未删，需要时可手动重新启用。原 `crypto-radar scheduled scan` 保持 active。
 - `schedule: "1-59/5 * * * *"` 已注册且 workflow 为 active；GitHub 对 scheduled workflow 有排队延迟（该仓库历史实测约35–50分钟），实际定时触发时间以 Actions 运行记录为准，不等同于“每5分钟必跑”。手动 dispatch 已完整验证扫描→Telegram→artifact→状态缓存全链路。
