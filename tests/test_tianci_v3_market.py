@@ -98,6 +98,7 @@ class TestMarketCard(unittest.TestCase):
         self.assertIn("[模式] 易币全仓/分仓模式挂单", msg)
         self.assertIn("[入场位置] 10±1%（9.9—10.1）", msg)
         self.assertIn("[止损] 10.2", msg)
+        self.assertIn("（保证金约-120.0%）", msg)
         self.assertIn("[止盈] 9.7|9.6", msg)
         self.assertIn("[仓位] 1%（50倍杠杆）", msg)
         self.assertIn("优先第一止盈位，格局的记得减仓推保护", msg)
