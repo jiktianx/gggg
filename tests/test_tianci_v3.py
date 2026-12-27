@@ -148,6 +148,29 @@ class TestLayerSeparation(unittest.TestCase):
         self.assertEqual(len(payload["suppressed"]), 1)
         self.assertEqual(payload["suppressed"][0]["best_score"], 99)
 
+    def test_unqualified_brief_has_no_star_or_best_observation_direction(self):
+        r = result(qualified=False, score=31, direction=-1, name="反弹受阻空")
+        alert = v3.build_alert_payload([r], CUT + 1_000)
+        self.assertEqual(alert["action"], "WAIT")
+        msg = v3.build_brief_message(
+            {"alert_payload": alert, "freshness": alert["freshness"], "results": [r], "exchange": "okx"}
+        )
+        self.assertIn("严格层结论：观望", msg)
+        self.assertIn("四单中相对最高分（未过门槛，无方向含义）", msg)
+        self.assertIn("多空说明：四单同时含多空候选；最高分只是本轮相对排序，不是方向判断。", msg)
+        self.assertNotIn("★", msg)
+        self.assertNotIn("当前最高观察", msg)
+
+    def test_qualified_alert_still_keeps_its_star(self):
+        r = result(qualified=True)
+        alert = v3.build_alert_payload([r], CUT + 1_000)
+        self.assertEqual(alert["action"], "ALERT")
+        msg = v3.build_alert_message(
+            {"alert_payload": alert, "freshness": alert["freshness"], "results": [r], "exchange": "okx"}
+        )
+        self.assertIn("V2严格层通过", msg)
+        self.assertIn("★当前最高观察", msg)
+
     def test_global_unique_and_qualified_only(self):
         a = result("BTCUSDT", "BTC", True, 80, distance=0.20)
         b = result("ETHUSDT", "ETH", True, 90, direction=-1, name="反弹受阻空", distance=0.10)

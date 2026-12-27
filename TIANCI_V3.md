@@ -59,6 +59,7 @@ V3评分是雷达观察评分（0–100），不是胜率。每轮顶部列出4�
 4. 立即推送可用 `workflow_dispatch` 勾选 `force_push`，忽略15分钟冷却；`test_message` 只发Telegram测试。
 5. `.github/workflows/tianci-v3.yml` 已恢复自动：每15分钟定时 + 全市场扫描成功后 `workflow_run` 兜底 + 保留手动按钮；它运行的是旧V2严格诊断（BTC/ETH），会另外发送严格诊断消息，不是四单V3卡。
 6. 当前 `.github/workflows/tianci.yml`（旧V2 1模式）也处于启用状态，带每5分钟定时。如果不想同时收到旧V2消息，需要在Actions里停用它。
+7. V2严格诊断只有在确实通过全部硬门槛时，才会给候选加★并写“★当前最高观察”；观望消息只写“四单中相对最高分（未过门槛，无方向含义）”，不展示“当前最高观察”候选段。四单同时包含多空观察候选，最高分翻转不是方向信号。
 
 ## 4. 测试与运行
 
@@ -68,7 +69,7 @@ python -m crypto_radar scan --min-volume 5000000 --workers 8 --output-dir report
 python tianci_v3_market.py --from-json reports/latest.json --output-dir reports --notify telegram --state-file .tianci_v3_market/state.json --report-minutes 15
 ```
 
-全仓 **72项测试通过**，包含：固定四单（ETH、BTC、非ETH/BTC评分前2）；单点位置、单一TP1=1.5R、固定日内/挂单、星标跟随最高分；门槛状态；15分钟去重；强制手动发送；OKX taker-volume 列序修复。
+全仓 **74项测试通过**，包含：固定四单（ETH、BTC、非ETH/BTC评分前2）；单点位置、单一TP1=1.5R、固定日内/挂单、星标跟随最高分；门槛状态；15分钟去重；强制手动发送；OKX taker-volume 列序修复；V2严格诊断观望消息无星标、正式提醒才保留星标。
 
 ## 5. 边界
 
