@@ -291,7 +291,7 @@ def build_market_message(data: dict[str, Any]) -> str:
     lines = [
         "天赐 V3｜全市场扫描｜ETH＋BTC＋高分补充",
         f"{meta.get('now_cst', '—')}｜{provider}｜全市场{meta.get('analyzed', '—')}只｜评优池{meta.get('eligible', '—')}只",
-        f"本次3个品种：ETH、BTC（固定）＋{alt.get('symbol', '—')}（非ETH/BTC最高分 {alt_score}）",
+        f"本次3个品种：ETH、BTC（固定）＋{alt.get('symbol', '—')} ★（非ETH/BTC最高分 {alt_score}）",
         "TP2按2R延伸参考；未过硬门槛只观察，触发前不直接进场。",
         "",
     ]
