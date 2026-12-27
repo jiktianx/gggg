@@ -59,6 +59,7 @@ def detail(symbol: str, score: int, aligned: bool = True, gate: bool = False,
 
 def scan_data() -> dict:
     arb = detail("ARBUSDT", 83, aligned=False, gate=False, kind="回踩确认多", side="long")
+    sol = detail("SOLUSDT", 81, aligned=True, gate=False, kind="回踩确认多", side="long")
     btc = detail("BTCUSDT", 80, aligned=True, gate=False, kind="回踩确认多", side="long")
     eth = detail("ETHUSDT", 77, aligned=True, gate=False)
     return {
@@ -66,10 +67,11 @@ def scan_data() -> dict:
             "now_cst": "2026-12-27 16:02:13 UTC+8", "provider": "okx",
             "analyzed": 155, "eligible": 40,
         },
-        "top_details": [arb, btc, eth],
+        "top_details": [arb, sol, btc, eth],
         "required_symbol_details": [btc, eth],
         "leaderboard_top50": [
             {"symbol": "ARBUSDT", "score": 83},
+            {"symbol": "SOLUSDT", "score": 81},
             {"symbol": "BTCUSDT", "score": 80},
             {"symbol": "ETHUSDT", "score": 77},
         ],
@@ -81,58 +83,44 @@ def scan_data() -> dict:
 
 
 class TestMarketCard(unittest.TestCase):
-    def test_three_strategy_cards_are_eth_btc_and_top_alt(self):
+    def test_four_compact_cards_are_eth_btc_and_top_two_alts(self):
         msg = v3m.build_market_message(scan_data())
-        self.assertEqual(msg.count("策略1 12/27"), 1)
-        self.assertEqual(msg.count("策略2 12/27"), 1)
-        self.assertEqual(msg.count("策略3 12/27"), 1)
-        self.assertIn("[品种] ETH", msg)
-        self.assertIn("[品种] BTC", msg)
-        self.assertIn("[品种] ARB", msg)
-        self.assertIn("★当前最高观察：ARBUSDT 83/100（未过全部硬门槛，仅观察）", msg)
-        self.assertIn("策略3 12/27 ★当前最高观察", msg)
-        self.assertIn("[品种] ARB ★", msg)
-        self.assertNotIn("策略1 12/27 ★", msg)
-        self.assertNotIn("策略2 12/27 ★", msg)
-        self.assertIn("非ETH/BTC最高分 83", msg)
-        self.assertIn("[模式] 易币全仓/分仓模式挂单", msg)
-        self.assertIn("[入场位置] 10±1%（9.9—10.1）", msg)
-        self.assertIn("[止损] 10.2", msg)
-        self.assertIn("（保证金约-120.0%）", msg)
-        self.assertIn("[止盈] 9.7（保证金约+180.0%，毛利）", msg)
-        self.assertIn("[盈亏比] 1:1.50", msg)
-        self.assertNotIn("9.7|9.6", msg)
-        self.assertIn("[仓位] 1%（50倍杠杆）", msg)
-        self.assertIn("优先第一止盈位，格局的记得减仓推保护", msg)
-        self.assertIn("4H方向：下跌趋势", msg)
-        self.assertIn("1H结构：高点降低、低点降低", msg)
-        self.assertIn("压力 10.08 / 10.16｜支撑 9.92 / 9.85", msg)
-        self.assertIn("15M区间：9.8—10.2｜位置 63%", msg)
-        self.assertIn("触发：反弹至10.0附近假突破", msg)
-        self.assertIn("失效：15M收盘站上 10.1 取消，不反手", msg)
-        self.assertIn("评分拆解：", msg)
-        self.assertIn("未过硬门槛：\n• 入场距现价过近", msg)
-        self.assertIn("V2严格层（BTC/ETH）：观望", msg)
-        self.assertIn("[执行状态] 未过全部硬门槛，仅观察", msg)
+        self.assertEqual([f"[策略单]{i}" for i in range(1, 5)], [line for line in msg.splitlines() if line.startswith("[策略单]")])
+        self.assertEqual(msg.count("[策略单]"), 4)
+        self.assertEqual(msg.count("[风格] 日内"), 4)
+        self.assertEqual(msg.count("[模式] 挂单"), 4)
+        self.assertEqual(msg.count("[位置] 10"), 4)
+        self.assertEqual(msg.count("[止损] 10.2"), 4)
+        self.assertEqual(msg.count("[止盈] 9.7"), 4)
+        for required in ("[品种] ETH", "[品种] BTC", "[品种] ARB", "[品种] SOL"):
+            self.assertIn(required, msg)
+        self.assertIn("评分：ETH 77｜BTC 80｜ARB 83｜SOL 81", msg)
+        self.assertIn("★当前最高观察：ARBUSDT 83/100", msg)
+        self.assertEqual(msg.count("★"), 1)
+        self.assertIn("硬门槛：0/4通过——全部仅观察，不直接挂单", msg)
+        self.assertIn("[以上策略，仅供参考，不构成投资建议，操作带止盈止损+严格仓位管理]", msg)
+        # The requested compact layout must not re-introduce old long blocks.
+        for removed in ("4H方向", "1H结构", "15M区间", "评分拆解", "[执行状态]", "[盈亏比]", "±1%", "TP2"):
+            self.assertNotIn(removed, msg)
         self.assertLessEqual(len(msg), 4090)
 
-    def test_summary_lists_exactly_three_roles(self):
+    def test_summary_lists_exactly_four_roles(self):
         summary = v3m.build_market_summary(scan_data())
         self.assertEqual(summary["analyzed"], 155)
         self.assertEqual(summary["eligible"], 40)
-        self.assertEqual([x["symbol"] for x in summary["selected"]], ["ETHUSDT", "BTCUSDT", "ARBUSDT"])
-        self.assertEqual([x["role"] for x in summary["selected"]], ["ETH固定", "BTC固定", "非ETH/BTC评分最高"])
+        self.assertEqual([x["symbol"] for x in summary["selected"]], ["ETHUSDT", "BTCUSDT", "ARBUSDT", "SOLUSDT"])
+        self.assertEqual(
+            [x["role"] for x in summary["selected"]],
+            ["ETH固定", "BTC固定", "非ETH/BTC评分第1", "非ETH/BTC评分第2"],
+        )
         self.assertEqual(summary["highest"]["symbol"], "ARBUSDT")
 
     def test_star_follows_the_highest_score_not_a_fixed_slot(self):
         data = scan_data()
         data["required_symbol_details"][0]["score"] = 90  # BTC
-        data["top_details"][1]["score"] = 90
         msg = v3m.build_market_message(data)
         self.assertIn("★当前最高观察：BTCUSDT 90/100", msg)
-        self.assertIn("策略2 12/27 ★当前最高观察", msg)
-        self.assertIn("[品种] BTC ★", msg)
-        self.assertNotIn("策略3 12/27 ★", msg)
+        self.assertEqual(msg.count("★"), 1)
 
     def test_missing_btc_or_eth_details_fails_loudly(self):
         data = scan_data()
@@ -146,8 +134,7 @@ class TestMarketCard(unittest.TestCase):
         data["required_symbol_details"][0]["best_order"]["gate_passed"] = True
         data["required_symbol_details"][0]["best_order"]["gate_reasons"] = []
         msg = v3m.build_market_message(data)
-        self.assertIn("[执行状态] 已过全部硬门槛", msg)
-        self.assertEqual(msg.count("[执行状态] 未过全部硬门槛，仅观察"), 2)
+        self.assertIn("硬门槛：1/4通过（BTCUSDT）；其余仅观察", msg)
 
     def test_due_interval_and_boundary_gap(self):
         # One second before a 15-minute slot boundary.

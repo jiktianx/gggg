@@ -140,32 +140,37 @@ def _detail_map(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return details
 
 
-def select_three_details(data: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
-    """Always ETH, BTC and the highest-scoring non-BTC/ETH full-market coin."""
+def select_four_details(data: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    """ETH, BTC and the two highest-scoring other full-market coins."""
     by_symbol = _detail_map(data)
     eth = by_symbol.get("ETHUSDT")
     btc = by_symbol.get("BTCUSDT")
     if eth is None or btc is None:
-        raise ValueError("全市场快照缺少ETHUSDT/BTCUSDT的完整详情，无法生成固定三品种卡片")
+        raise ValueError("全市场快照缺少ETHUSDT/BTCUSDT的完整详情，无法生成四单卡片")
     leaders = data.get("leaderboard_top50") or []
-    alt: dict[str, Any] | None = None
+    alt_items: list[tuple[dict[str, Any], str]] = []
+    seen: set[str] = set()
     for item in leaders:
         symbol = str(item.get("symbol") or "")
-        if symbol in {"BTCUSDT", "ETHUSDT"}:
+        if symbol in {"BTCUSDT", "ETHUSDT"} or symbol in seen:
             continue
         candidate = by_symbol.get(symbol)
         if candidate is not None:
-            alt = candidate
-            break
-    if alt is None:
-        # Defensive fallback for a malformed/old artifact.
-        for symbol, candidate in by_symbol.items():
-            if symbol not in {"BTCUSDT", "ETHUSDT"}:
-                alt = candidate
-                break
-    if alt is None:
-        raise ValueError("全市场快照没有非BTC/ETH的高分补充品种")
-    return [(eth, "ETH固定"), (btc, "BTC固定"), (alt, "非ETH/BTC评分最高")]
+            alt_items.append((candidate, symbol))
+            seen.add(symbol)
+    for symbol, candidate in by_symbol.items():
+        if symbol not in {"BTCUSDT", "ETHUSDT"} and symbol not in seen:
+            alt_items.append((candidate, symbol))
+            seen.add(symbol)
+    alt_items.sort(key=lambda item: int(item[0].get("score") or 0), reverse=True)
+    if len(alt_items) < 2:
+        raise ValueError("全市场快照不足两个非BTC/ETH高分补充品种")
+    return [
+        (eth, "ETH固定"),
+        (btc, "BTC固定"),
+        (alt_items[0][0], "非ETH/BTC评分第1"),
+        (alt_items[1][0], "非ETH/BTC评分第2"),
+    ]
 
 
 def _month_day(now_cst: Any) -> str:
@@ -179,91 +184,32 @@ def _flag(flag: bool) -> str:
     return "是" if flag else "否"
 
 
-def build_strategy_card(
-    detail: dict[str, Any], index: int, date_text: str, highlight: bool = False
-) -> str:
-    """One user-template strategy card plus layer evidence and gate warnings."""
+def build_strategy_card(detail: dict[str, Any], index: int) -> str:
+    """One compact strategy card in the exact field order requested."""
     b = detail.get("best_order") or {}
-    tfs = detail.get("timeframes") or {}
-    t4, t1, t15, t5 = (tfs.get(x) or {} for x in ("4h", "1h", "15m", "5m"))
-    pos = detail.get("position_management") or {}
     side = b.get("side")
     side_cn = "多" if side == "long" or b.get("direction") == 1 else "空"
     entry, stop = _finite(b.get("entry")), _finite(b.get("stop"))
     tp1 = _finite(b.get("tp1"))
-    rr1 = _finite(b.get("rr1"))
     if entry is None or stop is None or tp1 is None:
         raise ValueError(f"{detail.get('symbol')}: 缺少入场/止损/止盈")
-    risk = abs(entry - stop)
     symbol = str(detail.get("symbol", "—"))
     base = symbol[:-4] if symbol.endswith("USDT") else symbol
-    margin_pct = _finite(pos.get("margin_pct_of_equity"))
-    leverage = _finite(pos.get("leverage"))
-    margin_pct_text = _fmt(margin_pct) if margin_pct is not None else "1"
-    leverage_text = _fmt(leverage) if leverage is not None else "—"
-    margin = _finite(pos.get("margin_per_trade_usdt"))
-    stop_usdt = _finite(pos.get("stop_loss_usdt"))
-    tp1_usdt = _finite(pos.get("take_profit_usdt"))
-    stop_roi = (stop_usdt / margin * 100.0) if (margin and stop_usdt is not None) else None
-    tp1_roi = (tp1_usdt / margin * 100.0) if (margin and tp1_usdt is not None) else None
-    stop_roi_text = f"（保证金约-{abs(stop_roi):.1f}%）" if stop_roi is not None else ""
-    tp_roi_text = f"（保证金约{tp1_roi:+.1f}%，毛利）" if tp1_roi is not None else ""
-    rr_value = rr1 if rr1 is not None else (abs(tp1 - entry) / risk if risk else None)
-    rr_text = f"{rr_value:.2f}" if rr_value is not None else "—"
-    lines = [
-        f"策略{index} {date_text}" + (" ★当前最高观察" if highlight else ""),
-        f"[品种] {base}" + (" ★" if highlight else ""),
-        "[风格] 短线",
+    return "\n".join([
+        f"[策略单]{index}",
+        f"[品种] {base}",
+        "[风格] 日内",
         f"[方向] {side_cn}",
-        "[模式] 易币全仓/分仓模式挂单",
-        f"[入场位置] {_fmt(entry)}±1%（{_price_like(entry * 0.99, entry)}—{_price_like(entry * 1.01, entry)}）",
-        f"[止损] {_fmt(stop)}{stop_roi_text}",
-        f"[止盈] {_fmt(tp1)}{tp_roi_text}",
-        f"[盈亏比] 1:{rr_text}",
-        f"[仓位] {margin_pct_text}%（{leverage_text}倍杠杆）",
-        "优先第一止盈位，格局的记得减仓推保护",
-        f"[评分] V3 {int(detail.get('score') or 0)}/100（{detail.get('status', '—')}）",
-    ]
-    gate_ok = bool(b.get("gate_passed"))
-    lines.append("[执行状态] " + ("已过全部硬门槛" if gate_ok else "未过全部硬门槛，仅观察"))
-    lines += [
-        "",
-        f"4H方向：{t4.get('label', '—')}（bias {float(t4.get('bias', 0)):+.2f}）｜{t4.get('structure', '—')}",
-        f"1H结构：{t1.get('structure', '—')}｜压力 {_levels(detail, 'levels_above')}｜支撑 {_levels(detail, 'levels_below')}",
-    ]
-    t15_low, t15_high, t15_close = (_finite(t15.get(x)) for x in ("range_low", "range_high", "close"))
-    if None not in (t15_low, t15_high, t15_close) and t15_high != t15_low:  # type: ignore[operator]
-        t15_pos = (t15_close - t15_low) / (t15_high - t15_low) * 100.0  # type: ignore[operator]
-        range_text = f"{_fmt(t15_low)}—{_fmt(t15_high)}｜位置 {t15_pos:.0f}%"
-    else:
-        range_text = "—"
-    lines += [
-        f"15M区间：{range_text}｜{t15.get('label', '—')}",
-        f"5M位置：{t5.get('label', '—')}",
-        "",
-        f"触发：{b.get('trigger', '—')}",
-    ]
-    inval = _finite(b.get("invalidation_price"))
-    if inval is not None:
-        lose = "跌破" if side_cn == "多" else "站上"
-        lines.append(f"失效：15M收盘{lose} {_fmt(inval)} 取消，不反手")
-    if not gate_ok:
-        lines.append("未过硬门槛：")
-        for reason in (b.get("gate_reasons") or [])[:4]:
-            lines.append("• " + str(reason))
-    lines.append("评分拆解：" + _score_line(detail))
-    if pos:
-        lines.append(
-            f"仓位参考：单次保证金{_fmt(pos.get('margin_per_trade_usdt'), 2)}U × "
-            f"{leverage_text}x = 名义{_fmt(pos.get('notional_usdt'), 2)}U｜"
-            f"止损{_fmt(pos.get('stop_loss_usdt'), 2)}U｜止盈{_fmt(pos.get('take_profit_usdt'), 2)}U"
-        )
-    return "\n".join(lines)
+        "[模式] 挂单",
+        f"[位置] {_fmt(entry)}",
+        f"[止损] {_fmt(stop)}",
+        f"[止盈] {_fmt(tp1)}",
+    ])
 
 
 def build_market_summary(data: dict[str, Any]) -> dict[str, Any]:
     meta = data.get("meta") or {}
-    selected = select_three_details(data)
+    selected = select_four_details(data)
     items = []
     for detail, role in selected:
         b = detail.get("best_order") or {}
@@ -298,33 +244,38 @@ def build_market_summary(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_market_message(data: dict[str, Any]) -> str:
-    """Three full strategy cards: ETH + BTC + highest-scoring other coin."""
+    """Four compact single-point strategy cards."""
     meta = data.get("meta") or {}
     provider = str(meta.get("provider") or meta.get("exchange") or "—").upper()
-    selected = select_three_details(data)
-    date_text = _month_day(meta.get("now_cst"))
-    alt = selected[2][0]
-    alt_score = alt.get("score", "—")
+    selected = select_four_details(data)
     highest_index = max(range(len(selected)), key=lambda i: int(selected[i][0].get("score") or 0))
     highest, _ = selected[highest_index]
-    highest_gate = bool((highest.get("best_order") or {}).get("gate_passed"))
+    passed = [
+        str(detail.get("symbol"))
+        for detail, _ in selected
+        if (detail.get("best_order") or {}).get("gate_passed")
+    ]
+    score_text = "｜".join(
+        f"{str(detail.get('symbol', '')).replace('USDT', '')} {detail.get('score', '—')}"
+        for detail, _ in selected
+    )
+    if passed:
+        gate_text = f"硬门槛：{len(passed)}/4通过（{'、'.join(passed)}）；其余仅观察"
+    else:
+        gate_text = "硬门槛：0/4通过——全部仅观察，不直接挂单"
     lines = [
-        "天赐 V3｜全市场扫描｜ETH＋BTC＋高分补充",
+        "天赐 V3｜全市场扫描｜4个单点位",
         f"{meta.get('now_cst', '—')}｜{provider}｜全市场{meta.get('analyzed', '—')}只｜评优池{meta.get('eligible', '—')}只",
-        f"本次3个品种：ETH、BTC（固定）＋{alt.get('symbol', '—')}（非ETH/BTC最高分 {alt_score}）",
-        f"★当前最高观察：{highest.get('symbol', '—')} {highest.get('score', '—')}/100"
-        + ("（已过全部硬门槛）" if highest_gate else "（未过全部硬门槛，仅观察）"),
-        "盈亏比固定1:1.5，只有单一TP1，不设2R延伸；保证金%为毛利，未扣手续费/资金费/滑点/强平。",
-        "未过硬门槛只观察，触发前不直接进场。",
+        f"评分：{score_text}",
+        f"★当前最高观察：{highest.get('symbol', '—')} {highest.get('score', '—')}/100",
+        gate_text,
+        "盈亏比固定1:1.5，单一TP1；仅研究复核。",
         "",
     ]
-    for i, (detail, role) in enumerate(selected, 1):
-        lines.extend(
-            build_strategy_card(detail, i, date_text, highlight=(i == highest_index + 1)).splitlines()
-        )
+    for i, (detail, _) in enumerate(selected, 1):
+        lines.extend(build_strategy_card(detail, i).splitlines())
         lines.append("")
     lines += [
-        _v2_line(data),
         "[以上策略，仅供参考，不构成投资建议，操作带止盈止损+严格仓位管理]",
     ]
     return "\n".join(lines)[:4090]
