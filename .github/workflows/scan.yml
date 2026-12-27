@@ -32,12 +32,10 @@ jobs:
 
       - name: Scan every active USDT perpetual and send separate alerts, or test Telegram
         env:
-          # A new bot token keeps this scanner separate from the old Tianci
-          # bot. The chat id is the user's numeric Telegram id, which is the
-          # same for every bot; reuse the existing TG_CHAT_ID when no new
-          # TELEGRAM_CHAT_ID secret is defined.
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
+          # Prefer the dedicated V3 Telegram bot once its token secret exists.
+          # Fall back to the current bot so pushes keep working until setup.
+          TELEGRAM_BOT_TOKEN: ${{ secrets.V3_TG_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.V3_TG_CHAT_ID || secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}
         run: |
           if [ "${{ inputs.test_message }}" = "true" ]; then
             crypto-radar test-telegram
