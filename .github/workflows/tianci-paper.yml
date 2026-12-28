@@ -1,0 +1,342 @@
+# MIT License
+
+# Copyright (c) 2026 Crypto Radar Contributors
+
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+
+name: 天赐 V3 模拟成交与形态复盘
+on:
+  workflow_run:
+    workflows: ["天赐 V3 · V2严格诊断（自动）"]
+    branches: [main]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tianci-paper.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: tianci-paper-v1
+  cancel-in-progress: false
+jobs:
+  paper:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: 读取同仓库的 V3 报告和上轮模拟账本
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          latest() {
+            gh api "repos/$repo/actions/workflows/$1/runs?status=success&branch=main&per_page=10" --jq ".workflow_runs | map(select(.id != $GITHUB_RUN_ID)) | .[0].id // empty"
+          }
+          if [[ -z "$SOURCE_RUN" ]]; then SOURCE_RUN=$(latest tianci-v3.yml); fi
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh run download "$SOURCE_RUN" -R "$repo" -n "tianci-v3-report-$SOURCE_RUN" -D source
+          prior=$(latest tianci-paper.yml)
+          if [[ -n "$prior" ]]; then
+            gh run download "$prior" -R "$repo" -n "paper-$prior" -D previous
+            test -s previous/ledger.json
+          fi
+          echo "V3 source $SOURCE_RUN, prior ledger $prior"
+      - name: 只读模拟与四周期形态检测
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > paper.py <<'END_TC'
+          from __future__ import annotations
+          import argparse, concurrent.futures as futures, json, math, os, re, statistics, time
+          import urllib.error, urllib.parse, urllib.request
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
+          from typing import NamedTuple
+
+          M = 60_000
+          TF = {"4H":240*M, "1H":60*M, "15M":15*M, "5M":5*M}
+          # 止损、TP1、TP2、最小显示步长，单位均为 USDT
+          RULES = {"ETH":(12,20,25,0.01), "BTC":(350,600,750,0.1)}
+          NAMES = ["回踩确认多","深度回调多","反弹受阻空","高位诱多空"]
+          class Bar(NamedTuple):
+              t:int  # 闭合时刻，左闭右开
+              o:float
+              h:float
+              l:float
+              c:float
+              v:float
+              delta:float|None=None
+
+          def fetch(url, **params):
+              for attempt in range(2):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(url+"?"+urllib.parse.urlencode(params),headers={"User-Agent":"TianciMonitor/1.0"}),timeout=18) as r:
+                          data=json.load(r)
+                      if "okx.com" in url:
+                          if data["code"]!="0": raise ValueError("OKX "+str(data["code"]))
+                          return data["data"]
+                      return data
+                  except urllib.error.HTTPError as e:
+                      if e.code<500 or attempt: raise ValueError("行情 HTTP "+str(e.code)) from None
+                  except (OSError,ValueError):
+                      if attempt: raise
+                  time.sleep(1)
+
+          def parse(rows,tf,cut,okx=False):
+              step=TF[tf]
+              out=[]
+              for r in rows:
+                  t=int(r[0])+step
+                  if t>cut or (okx and str(r[8])!="1"): continue
+                  if not okx and int(r[6])+1!=t: raise ValueError("收盘时间不符")
+                  v=float(r[6 if okx else 5])
+                  delta=None if okx else 2*float(r[9])-v
+                  b=Bar(t,*map(float,r[1:5]),v,delta)
+                  if (not all(map(math.isfinite,b[:6])) or not 0<b.l<=min(b.o,b.c)
+                      or max(b.o,b.c)>b.h or v<0 or t%step or
+                      (delta is not None and not abs(delta)<=v+1e-6)):
+                      raise ValueError(tf+" 非法K线")
+                  out.append(b)
+              out.sort()
+              if (len(out)<120 or out[-1].t!=cut//step*step or
+                  any(y.t-x.t!=step for x,y in zip(out,out[1:]))):
+                  raise ValueError(tf+" K线不足、过期、重复或断档")
+              return out[-200:]
+
+          BN="https://fapi.binance.com"
+          OK="https://www.okx.com/api/v5"
+          def pull(venue,sym,tf,cut):
+              if venue=="OKX":
+                  rows=fetch(OK+"/market/candles",instId=sym+"-USDT-SWAP",bar=tf.replace("M","m"),limit=205)
+                  return parse(rows,tf,cut,True)
+              rows=fetch(BN+"/fapi/v1/klines",symbol=sym+"USDT",interval=tf.lower(),limit=205)
+              return parse(rows,tf,cut)
+
+          import csv
+          STEP=5*M
+          FEE=0.0005
+          SLIP=0.0002
+          def stamp(t):
+              return datetime.fromtimestamp(t/1000, timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')
+
+          def formations(points,price,atr):
+              out=[]
+              for sign,names in [(1,('M顶','头肩顶')),(-1,('W底','头肩底'))]:
+                  p=[(i,d*sign,h*sign) for i,d,h in points]
+                  for size,name in zip((3,5),names):
+                      q=p[-size:]
+                      if len(q)!=size or [k[1] for k in q]!=[1,-1,1,-1,1][:size]:continue
+                      if min(b[0]-a[0] for a,b in zip(q,q[1:]))<2:continue
+                      a,mid,c=q[0][2],q[1][2],q[-1][2]
+                      if abs(a-c)>atr or min(a,c)-mid<1.4*atr:continue
+                      neck=mid
+                      if size==5:
+                          if q[2][2]-max(a,c)<.75*atr or abs(q[3][2]-mid)>atr or c-q[3][2]<1.4*atr:continue
+                          neck=min(mid,q[3][2])
+                      if price*sign>max(x[2] for x in q)+.1*atr:continue
+                      out.append(f"{name} 颈线{sign*neck:.2f} "+('收盘确认' if price*sign<neck-.1*atr else '待确认'))
+              return out
+
+          def patterns(bs):
+              if len(bs)<40:return ['样本不足']
+              b=bs[-80:];last=b[-1];c=last.c
+              atr=statistics.mean(max(y.h-y.l,abs(y.h-x.c),abs(y.l-x.c)) for x,y in zip(b[-16:-2],b[-15:-1]))
+              if not atr:return ['波动不足']
+              p=[]
+              for i in range(2,len(b)-2):
+                  win=b[i-2:i+3]
+                  for d in (1,-1):
+                      v=[x.h if d==1 else -x.l for x in win]
+                      if v[2]!=max(v) or v.count(v[2])!=1:continue
+                      if p and p[-1][0]==i:p.pop();break
+                      if p and p[-1][1]==d:
+                          if v[2]<=d*p[-1][2]:continue
+                          p.pop()
+                      p.append((i,d,v[2]*d))
+              p=[q for q in p if q[0]>=len(b)-45]
+              out=formations(p,c,atr)
+              window=b[-25:-1];high=max(x.h for x in window);low=min(x.l for x in window)
+              def tests(vals):
+                  return sum(v and (not i or not vals[i-1]) for i,v in enumerate(vals))
+              if 2*atr<=high-low<=6*atr and tests([x.h>=high-.45*atr for x in window])>=2 and tests([x.l<=low+.45*atr for x in window])>=2:
+                  out.append(f'箱体 {low:.2f}–{high:.2f} '+('上破' if c>high else '下破' if c<low else '箱内'))
+              for d in (1,-1):
+                  old=[q for q in p if q[1]==d]
+                  if old:
+                      v=old[-1][2]
+                      if (last.h if d==1 else -last.l)>v*d and c*d<v*d and all((x.h if d==1 else -x.l)<=v*d for x in b[old[-1][0]+1:-1]):
+                          out.append(('2B扫高收回 ' if d==1 else '2B扫低收回 ')+f'{v:.2f}')
+                  if len(old)>=2:
+                      def rsi(i):
+                          z=[b[j].c-b[j-1].c for j in range(i-13,i+1)]
+                          return 100*sum(max(0,x) for x in z)/(sum(map(abs,z)) or 1)
+                      a,k=old[-2:]
+                      if a[0]>=14 and k[0]>=len(b)-10 and d*(k[2]-a[2])>0 and d*(rsi(a[0])-rsi(k[0]))>=5:
+                          out.append('RSI顶背离' if d==1 else 'RSI底背离')
+                  if len(p)>=4:
+                      u,v,w,z=p[-4:]
+                      if z[1]==-d and d*(z[2]-v[2])>0 and d*(w[2]-u[2])>0 and d*(c-w[2])>0:
+                          out.append(('上升' if d==1 else '下降')+f'N形延续 {w[2]:.2f}')
+              return out or ['未检出']
+
+          def admit(r):
+              f=r['freshness'];a=r['alert_payload'];cut=f['cut_ms'];now=r['generated_at_ms']
+              if a['action']!='ALERT' or not f['ok'] or not 0<=now-cut<=150000 or len(a['plans'])!=1:return None
+              p=a['plans'][0];s=p['base'];d=p['direction']
+              if s not in RULES or d not in (1,-1) or p['symbol']!=s+'USDT' or p['created_at_ms']!=cut:return None
+              b=next((x for x in r['results'] if x['symbol']==p['symbol']),None)
+              if not b or not b['valid'] or not b['qualified'] or b['cut_ms']!=cut:return None
+              y=b.get('selected') or {}
+              if not y.get('ok') or y['stage']!=3 or y['score']<max(75,b['threshold']):return None
+              if any(p[k]!=y[k] for k in ('entry','stop','tp1','tp2','direction','score')):return None
+              e=p['entry'];sl,t1,t2,_=RULES[s]
+              if not all(math.isfinite(p[k]) and p[k]>0 and abs((p[k]-e)*d-dx)<.00001 for k,dx in zip(('stop','tp1','tp2'),(-sl,t1,t2))):return None
+              return dict(p,venue=r['exchange'].upper(),start=now,cursor=((now+STEP-1)//STEP)*STEP,
+                          expiry=min(cut+3*STEP,p['expires_at_ms']),status='待成交',risk=sl,net=0,remaining=1.)
+
+          def step(p,b):
+              if b.t<=p['cursor'] or p['status'] not in ('待成交','持仓'):return
+              if b.t!=p['cursor']+STEP:raise ValueError('模拟K线断档，账本暂停')
+              p['cursor']=b.t
+              e=p['entry'];d=p['direction'];lo,hi=(b.l,b.h) if d==1 else (-b.h,-b.l)
+              if p['status']=='待成交':
+                  if b.t>p['expiry']:p['status']='到期';return
+                  x=p.get('sweep_extreme')
+                  if (x is not None and d*b.o<=d*x) or d*b.o<=p['stop']*d or d*b.o>=d*p['tp1']:
+                      p['status']='失效';return
+                  if lo>d*e:
+                      if hi>=d*p['tp1']:p['status']='失效'
+                      elif b.t>=p['expiry']:p['status']='到期'
+                      return
+                  p.update(status='持仓',fill_bar=b.t,net=-e*(FEE+SLIP))
+              def close(price,qty,reason):
+                  p['net']+=qty*(d*(price-e)-price*(FEE+SLIP))
+                  p['remaining']-=qty
+                  if not p['remaining']:p.update(status=reason,end=b.t,R=round(p['net']/p['risk'],6))
+              stop=e if p.get('half') else p['stop']
+              if lo<=d*stop:
+                  close(d*min(d*b.o,d*stop),p['remaining'],'保本止损' if p.get('half') else '止损');return
+              if p['fill_bar']==b.t:return
+              if not p.get('half') and hi>=d*p['tp1']:
+                  close(p['tp1'],.5,'TP1');p['half']=b.t
+              if hi>=d*p['tp2']:close(p['tp2'],p['remaining'],'TP2')
+
+          def stats(rows):
+              rr=[p['R'] for p in sorted(rows,key=lambda p:p.get('end',0)) if 'R'in p]
+              equity=peak=dd=0
+              for r in rr:
+                  equity+=r;peak=max(peak,equity);dd=max(dd,peak-equity)
+              n=len(rr);wins=sum(r>0 for r in rr);loss=sum(r<0 for r in rr)
+              return f"平仓 {n} · 盈 {wins} · 亏 {loss} · 平 {n-wins-loss} · 胜率 "+(f"{wins/n:.1%} · 累计 {equity:.3f}R · 最大回撤 {dd:.3f}R" if n else "暂无样本")
+
+          def process(state,r,frames):
+              venue=r['exchange'].upper();cut=r['freshness']['cut_ms']
+              rows=state['positions'];seen=state['cuts'];key=str(cut)
+              if key not in seen:
+                  p=admit(r)
+                  if p and not any(q['plan_id']==p['plan_id'] or q['status'] in ('持仓','待成交') for q in rows):
+                      rows.append(p);note='新增模拟计划'
+                  elif p:note='重复或已有在途计划'
+                  else:note='观望或未通过资格检查'
+                  seen[key]=note
+              else:note='已记录，未重复建仓'
+              for p in rows:
+                  if p['status'] not in ('持仓','待成交'):continue
+                  bars=frames[p['venue'],p['base'],'5M']
+                  for b in bars:step(p,b)
+              lines=['# 天赐 V3 模拟复盘',f'{stamp(cut)} 北京时间 · {venue} · {note} · 累计 {len(seen)} 个收盘时点','',stats(rows),'']
+              for s in RULES:
+                  lines+=['**'+s+'**　'+stats([p for p in rows if p['base']==s]),'']
+                  for tf in TF:
+                      seq=[b for b in frames[venue,s,tf] if b.t<=cut]
+                      if not seq or seq[-1].t!=cut//TF[tf]*TF[tf]:raise ValueError('复核时点超出行情窗口')
+                      lines+=[tf+'　'+'，'.join(patterns(seq)),'']
+              lines+=['## 最近模拟计划','', '|品种|方向|信号时间|入场|止损|TP1|TP2|状态|净R|','|---|---|---|---|---|---|---|---|---|']
+              for p in rows[-15:]:
+                  lines.append('|'+ '|'.join(map(str,[p['base'],'多' if p['direction']==1 else '空',stamp(p['start']),p['entry'],p['stop'],p['tp1'],p['tp2'],p['status'],p.get('R','—')]))+'|')
+              lines+=['','形态只作辅助，未增加入场分。按同源完整5分钟K线模拟，信号出现所在的未完整K线跳过。挂单15分钟有效。成交当根只认止损，后续同根止损优先，TP1减半，下一根起余仓止损移至入场。按每侧手续费0.05%、滑点0.02%估算，未计资金费与强平。1R为初始价差风险，仅统计平仓，模拟结果不代表实盘。']
+              return '\n'.join(lines)
+
+          def main():
+              statefile=Path('previous/ledger.json')
+              state=json.loads(statefile.read_text()) if statefile.exists() else dict(positions=[],cuts={})
+              r=json.loads(Path('source/v3_latest.json').read_text())
+              venue=r['exchange'].upper()
+              if venue not in ('BINANCE','OKX'):raise ValueError('未知行情源')
+              now=int(time.time()*1000)//STEP*STEP
+              needs={(venue,s,k) for s in RULES for k in TF}
+              needs.update((p['venue'],p['base'],'5M') for p in state['positions'] if p['status'] in ('持仓','待成交'))
+              with futures.ThreadPoolExecutor(4) as pool:
+                  frames=dict(zip(sorted(needs),pool.map(lambda a:pull(*a,now),sorted(needs))))
+              output=process(state,r,frames)
+              dest=Path('paper-report');dest.mkdir(exist_ok=True)
+              (dest/'ledger.json').write_text(json.dumps(state,ensure_ascii=False,indent=2))
+              (dest/'report.md').write_text(output)
+              if os.getenv('GITHUB_STEP_SUMMARY'):
+                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:print(output,file=f)
+              print(output)
+          if __name__=='__main__':main()
+
+          END_TC
+          cat > checks.py <<'END_TC'
+          from paper import *
+          import copy
+          def mock(d=1):
+              p=dict(base='ETH',symbol='ETHUSDT',direction=d,entry=1500,stop=1500-12*d,tp1=1500+20*d,tp2=1500+25*d,score=80,plan_id='one',created_at_ms=0,expires_at_ms=3*STEP)
+              return dict(freshness=dict(ok=True,cut_ms=0),generated_at_ms=1000,exchange='okx',alert_payload=dict(action='ALERT',plans=[p]),results=[dict(symbol='ETHUSDT',valid=True,qualified=True,threshold=75,cut_ms=0,selected=dict(p,stage=3,ok=True))])
+          def candle(n,l,h):return Bar(n*STEP,1500,h,l,1500,1,None)
+          def test():
+              for d in (1,-1):
+                  r=mock(d);p=admit(r)
+                  step(p,candle(1,1460,1540));assert p['status']=='待成交'
+                  step(p,candle(2,1499,1501));assert p['status']=='持仓'
+                  q=copy.deepcopy(p);step(p,candle(3,1460,1540));assert p['status']=='止损' and p['R']<-1
+                  step(q,candle(3,1499 if d==1 else 1479,1521 if d==1 else 1501));assert q['remaining']==.5
+                  w=copy.deepcopy(q);step(q,candle(4,1499,1501));assert q['status']=='保本止损' and q['R']>0
+                  step(w,Bar(4*STEP,1500+21*d,1526 if d==1 else 1480,1520 if d==1 else 1474,1500+24*d,1,None));assert w['status']=='TP2'
+                  assert '50.0%' in stats([w,p])
+                  r['generated_at_ms']=150001;assert not admit(r)
+                  r=mock(d);r['results'][0]['selected']['stage']=2;assert not admit(r)
+                  r=mock(d);r['alert_payload']['action']='WAIT';assert not admit(r)
+              p=admit(mock());step(p,Bar(2*STEP,1505,1506,1502,1504,1,None));step(p,Bar(3*STEP,1505,1506,1502,1504,1,None));assert p['status']=='到期'
+              for d in (1,-1):
+                  for prices in ([5,1,5],[5,1,8,1,5]):
+                      a=[(i*3,d*(-1)**i,d*x) for i,x in enumerate(prices)]
+                      assert '收盘确认' in formations(a,0,1)[0]
+                      assert '待确认' in formations(a,d*2,1)[0]
+              assert '暂无样本' in stats([])
+              print('自检通过')
+          if __name__=='__main__':test()
+
+          END_TC
+          python3 checks.py
+          python3 paper.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-${{ github.run_id }}
+          path: paper-report/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
