@@ -2,7 +2,7 @@ import unittest
 
 from crypto_radar.v2 import (
     M, V2_NAMES, V2_RULES, V2_THRESHOLD, V2_WEIGHTS, V2Bar,
-    chain_stage, evaluate_tianci_v2,
+    chain_stage, evaluate_tianci_v2, integer_order_levels,
 )
 from tests.test_strategy import synthetic_frames
 
@@ -88,6 +88,21 @@ class TianciV2Tests(unittest.TestCase):
         )
         self.assertFalse(result["valid"])
         self.assertIn("不适用", result["conclusion"])
+
+    def test_integer_order_levels_round_directionally_and_merge_duplicates(self):
+        raw = {
+            1: [(48120.87, "15m"), (47650.0, "1h"), (47650.4, "4h"), (50222.5, "15m")],
+            -1: [(48412.9, "15m"), (48500.0, "1h"), (1538.3, "15m")],
+        }
+        snapped = integer_order_levels(raw)
+        self.assertEqual(
+            snapped[1],
+            [(48120.0, "15m"), (47650.0, "1h"), (50222.0, "15m")],
+        )
+        self.assertEqual(
+            snapped[-1],
+            [(48413.0, "15m"), (48500.0, "1h"), (1539.0, "15m")],
+        )
 
 
 if __name__ == "__main__":

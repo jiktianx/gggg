@@ -4,7 +4,7 @@ on:
   schedule:
     # Run at a slight offset from the radar schedule so the existing V2
     # freshness guard still has the best chance to see a fresh 5M close.
-    - cron: "1-59/15 * * * *"
+    - cron: "1-59/5 * * * *"
   workflow_run:
     # Reliable hand-off after the full-market scan; the state ledger still
     # enforces the minimum gap between Telegram alerts.
@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       force_send:
-        description: "手动强制发本次严格诊断简报（忽略15分钟冷却；数据过期仍不发）"
+        description: "手动强制发本次严格诊断简报（忽略5分钟冷却；超过150秒的数据仍只作观察更新）"
         type: boolean
         default: false
 
@@ -73,7 +73,8 @@ jobs:
               --output-dir reports-v3 \
               --notify telegram \
               --state-file .tianci_v3/state.json \
-              --report-minutes 15 $FORCE_ARG
+              --report-minutes 5 \
+              --brief-max-age-seconds 285 $FORCE_ARG
           fi
 
       - name: Save V3 notification state

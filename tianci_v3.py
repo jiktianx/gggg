@@ -611,6 +611,7 @@ def _scan_venue(
                 funding_rate=funding.get(symbol),
                 as_of_ms=started_ms,
                 provider=venue,
+                round_entries=True,
             )
         except Exception as exc:  # noqa: BLE001
             cut = (started_ms // M5) * M5
@@ -749,6 +750,12 @@ def _full_strict_message(payload: dict[str, Any], alert_mode: bool) -> str:
         f"5M收盘 {freshness.get('cut_cst', '—')}｜行情源 {payload.get('exchange')}｜年龄 {age_text}｜门槛 {V2_THRESHOLD}/100",
         verdict,
     ]
+    if any(result.get("entry_rounding") for result in results if isinstance(result, dict)):
+        lines.append("点位口径：入场取整数挂单（做多向下、做空向上），止损/止盈按V2固定点数。")
+    if not is_alert and not freshness.get("ok"):
+        age_ms = _finite(freshness.get("age_ms"))
+        if age_ms is not None and 0 <= age_ms < M5:
+            lines.append("说明：本条为最新5M收盘观察更新（不在150秒告警时效内，不触发新开单信号）。")
     if alert.get("qualified_plans") and not freshness.get("ok") and not is_alert:
         for p in alert["qualified_plans"]:
             lines.append(f"过期未发（仍列观察）：{p['symbol']} {p['name']} {p['score']}分")
@@ -866,8 +873,15 @@ def plan_notification(
     now_ms: int,
     report_minutes: int = 30,
     force: bool = False,
+    brief_max_age_ms: int = FRESHNESS_LIMIT_MS,
 ) -> tuple[str | None, str | None, dict[str, Any]]:
     """Decide deduped Telegram push: alert on new plan, else periodic brief.
+
+    New alerts keep the original 150-second freshness gate.  A periodic
+    observation brief may use the latest closed 5M bar up to
+    ``brief_max_age_ms`` (always below one 5M bar), so GitHub schedule jitter
+    does not silence the status updates.  ``force`` only bypasses the report
+    interval, never the freshness guard.
 
     Returns (kind, message, next_state).  The caller must send the message
     successfully before saving next_state; otherwise retry on the next run.
@@ -896,10 +910,22 @@ def plan_notification(
             or int(now_ms) < int(last_sent)
         )
         fresh_ok = bool((payload.get("freshness") or {}).get("ok"))
+        age = _finite((payload.get("freshness") or {}).get("age_ms"))
+        brief_limit = min(max(int(brief_max_age_ms), FRESHNESS_LIMIT_MS), M5 - 1)
+        valid_results = any(
+            isinstance(result, dict) and result.get("valid")
+            for result in (payload.get("results") or [])
+        )
+        # A brief is still the latest closed 5M bar when it is under M5 old.
+        # Between 150s and brief_limit it is observation-only; alerts above
+        # remain blocked by the unchanged 150s freshness gate.
+        latest_bar_brief_ok = (
+            age is not None and 0 <= age <= brief_limit and valid_results
+        )
         # A stale round must not send a fresh-looking brief. The one allowed
         # exception is an explanatory brief that explicitly says a qualified
         # plan is now expired and was NOT sent.
-        may_brief = fresh_ok or bool(alert.get("qualified_plans"))
+        may_brief = fresh_ok or latest_bar_brief_ok or bool(alert.get("qualified_plans"))
         if (force or gap_ok) and may_brief:
             kind = "brief"
             message = build_brief_message(payload)
@@ -1018,7 +1044,8 @@ def render_report(payload: dict[str, Any]) -> str:
         f"- 当前窗口：4H{DEFAULT_LIMITS['4h']} / 1H{DEFAULT_LIMITS['1h']} / 15M{DEFAULT_LIMITS['15m']} / 5M{DEFAULT_LIMITS['5m']} 根已收盘K线；原V2标准窗口120–200根，以上为用户最新适配口径，不宣称原始基准完全复现。",
         "- 本层不混入雷达自定义百分比风控、EasiCoin逐币杠杆、AI观察或ATR/1.5R单目标；那些继续属于观察层。",
         "- 仅使用闭合K线；未计手续费、滑点、资金费、强平模型；规则分是规则匹配度，不是胜率。无账户/下单接口；Telegram仅在显式 --notify telegram 时发送。",
-        "- 计划有效期为 5M 收盘边界后 15 分钟；推送硬时效为 150 秒。超时不补发。",
+        "- 计划有效期为 5M 收盘边界后 15 分钟；新开单告警硬时效为 150 秒。"
+        "观察简报可使用最新已收盘 5M K线（上限低于 300 秒，由 --brief-max-age-seconds 控制）；过期不补发旧信号。",
         "",
         "> 仅研究复核，不构成投资建议。",
     ]
@@ -1035,7 +1062,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--notify", choices=["none", "telegram"], default="none")
     p.add_argument("--state-file", default=".tianci_v3/state.json")
     p.add_argument("--report-minutes", type=int, default=30)
-    p.add_argument("--force-brief", action="store_true", help="仅手动：跳过15分钟冷却；数据仍须新鲜")
+    p.add_argument(
+        "--brief-max-age-seconds",
+        type=int,
+        default=150,
+        help="观察简报允许的最新5M收盘数据年龄上限（150–299秒；新开单告警仍固定150秒）",
+    )
+    p.add_argument(
+        "--force-brief",
+        action="store_true",
+        help="仅手动：跳过简报冷却；超过150秒的数据仍只能作为观察简报，且受 --brief-max-age-seconds 限制",
+    )
     sub.add_parser("test-telegram", help="只发送一条Telegram测试，不读取行情")
     args = parser.parse_args(argv)
     if args.cmd == "test-telegram":
@@ -1074,9 +1111,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.report_minutes < 0:
             print("SCAN_ERROR: --report-minutes must be >= 0", file=sys.stderr)
             return 1
+        if not FRESHNESS_LIMIT_MS // 1000 <= args.brief_max_age_seconds < M5 // 1000:
+            print(
+                "SCAN_ERROR: --brief-max-age-seconds must be between 150 and 299",
+                file=sys.stderr,
+            )
+            return 1
         state = load_notification_state(args.state_file)
         kind, message, new_state = plan_notification(
-            payload, state, payload["generated_at_ms"], args.report_minutes, force=args.force_brief
+            payload,
+            state,
+            payload["generated_at_ms"],
+            args.report_minutes,
+            force=args.force_brief,
+            brief_max_age_ms=args.brief_max_age_seconds * 1000,
         )
         if message is not None:
             (Path(args.output_dir) / "v3_latest_telegram.txt").write_text(

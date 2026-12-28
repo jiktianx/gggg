@@ -418,6 +418,19 @@ class TestScanIntegration(unittest.TestCase):
         with self.assertRaises(ValueError):
             v3.scan("binance", ["SOLUSDT"], output_dir=None, client=_ScanClient(CUT))
 
+    def test_scan_requests_integer_order_entry_rounding(self):
+        r = result(cut_ms=CUT)
+        with (
+            patch.object(v3, "fetch_symbol_frames", return_value={"5m": []}),
+            patch.object(v3, "fetch_funding", return_value=({"BTCUSDT": 0.0001}, {})),
+            patch.object(v3, "evaluate_tianci_v2", return_value=r) as evaluate,
+        ):
+            v3.scan(
+                "binance", ["BTCUSDT"], output_dir=None,
+                client=_ScanClient(CUT + 1_000), clock=lambda: 0.0,
+            )
+        self.assertTrue(evaluate.call_args.kwargs.get("round_entries"))
+
 
 class TestNotification(unittest.TestCase):
     def _payload(self, qualified: bool):
@@ -459,6 +472,74 @@ class TestNotification(unittest.TestCase):
         kind3, message3, _ = v3.plan_notification(payload, state, CUT + 31 * 60_000, 30)
         self.assertEqual(kind3, "brief")
         self.assertIsNotNone(message3)
+
+    def test_latest_closed_bar_observation_brief_allowed_after_150s(self):
+        res = result(qualified=False)
+        alert = v3.build_alert_payload([res], CUT + 240_000)
+        self.assertEqual(alert["action"], "WAIT")
+        payload = {
+            "generated_at_ms": CUT + 240_000,
+            "exchange": "binance",
+            "freshness": alert["freshness"],
+            "alert_payload": alert,
+            "results": [res],
+        }
+        kind, message, _ = v3.plan_notification(
+            payload, {}, CUT + 240_000, 5, brief_max_age_ms=285_000
+        )
+        self.assertEqual(kind, "brief")
+        assert message is not None
+        self.assertIn("最新5M收盘观察更新", message)
+        self.assertIn("不在150秒告警时效内", message)
+        # The default 150s guard is unchanged unless the caller opts in.
+        kind_default, message_default, _ = v3.plan_notification(
+            payload, {}, CUT + 240_000, 5
+        )
+        self.assertIsNone(kind_default)
+        self.assertIsNone(message_default)
+        # A value older than the configured brief age is still rejected.
+        alert_old = v3.build_alert_payload([res], CUT + 299_000)
+        payload_old = {
+            "generated_at_ms": CUT + 299_000,
+            "exchange": "binance",
+            "freshness": alert_old["freshness"],
+            "alert_payload": alert_old,
+            "results": [res],
+        }
+        kind_old, message_old, _ = v3.plan_notification(
+            payload_old, {}, CUT + 299_000, 5, brief_max_age_ms=285_000
+        )
+        self.assertIsNone(kind_old)
+        self.assertIsNone(message_old)
+
+    def test_relaxed_brief_age_never_turns_a_stale_plan_into_an_alert(self):
+        res = result(qualified=True)
+        alert = v3.build_alert_payload([res], CUT + 240_000)
+        self.assertEqual(alert["action"], "WAIT")
+        self.assertEqual(alert["plans"], [])
+        self.assertEqual(len(alert["qualified_plans"]), 1)
+        payload = {
+            "generated_at_ms": CUT + 240_000,
+            "exchange": "binance",
+            "freshness": alert["freshness"],
+            "alert_payload": alert,
+            "results": [res],
+        }
+        kind, message, _ = v3.plan_notification(
+            payload, {}, CUT + 240_000, 5, brief_max_age_ms=285_000
+        )
+        self.assertEqual(kind, "brief")
+        assert message is not None
+        self.assertIn("过期未发", message)
+
+    def test_brief_explains_integer_entry_rounding(self):
+        res = result(qualified=False)
+        res["entry_rounding"] = "整数挂单口径"
+        alert = v3.build_alert_payload([res], CUT + 1_000)
+        msg = v3.build_brief_message(
+            {"alert_payload": alert, "freshness": alert["freshness"], "results": [res], "exchange": "okx"}
+        )
+        self.assertIn("点位口径：入场取整数挂单", msg)
 
     def test_expired_qualifier_is_named_in_brief(self):
         res = result(qualified=True)

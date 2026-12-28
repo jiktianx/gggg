@@ -33,6 +33,11 @@ class FullMarketNotificationWorkflowTests(unittest.TestCase):
             self.v3_workflow,
         )
 
+    def test_v3_workflow_checks_every_five_minutes_and_allows_latest_bar_brief(self):
+        self.assertIn('cron: "1-59/5 * * * *"', self.v3_workflow)
+        self.assertIn("--report-minutes 5", self.v3_workflow)
+        self.assertIn("--brief-max-age-seconds 285", self.v3_workflow)
+
     def test_automatic_workflow_does_not_call_the_merged_four_card_pusher(self):
         self.assertNotIn("tianci_v3_market.py", self.workflow)
         self.assertNotIn("tianci-v3-market", self.workflow)

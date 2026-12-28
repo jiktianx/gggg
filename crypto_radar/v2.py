@@ -152,6 +152,29 @@ def _pick_levels(levels: list[tuple[float, str]], atr15: float, sl: float) -> li
     return [near, next((z for z in far if z[1] != "15m"), far[0] if far else None)]
 
 
+def integer_order_levels(
+    levels: dict[int, list[tuple[float, str]]],
+) -> dict[int, list[tuple[float, str]]]:
+    """Snap V2 entry levels to whole-USDT limit-order prices.
+
+    Supports (direction ``1``) round down and resistances (direction ``-1``)
+    round up, so a round-number entry stays on the same side of the market.
+    The V2 fixed stop/target distances are unchanged.  Levels that snap onto
+    the same whole price are merged in their original nearest-first order.
+    """
+    snapped: dict[int, list[tuple[float, str]]] = {}
+    for direction, items in levels.items():
+        seen: dict[float, str] = {}
+        for value, timeframe in items:
+            price = float(math.floor(value) if direction == 1 else math.ceil(value))
+            if price <= 0:
+                price = value
+            if price not in seen:
+                seen[price] = timeframe
+        snapped[direction] = list(seen.items())
+    return snapped
+
+
 def _ob(bars: list[V2Bar], d: int) -> tuple[float, float] | None:
     """V2 approximation: body closes beyond prior 5-bar extreme, then last opposite candle."""
     for i in range(len(bars) - 1, max(5, len(bars) - 45), -1):
@@ -287,8 +310,15 @@ def evaluate_tianci_v2(
     funding_rate: float | None,
     as_of_ms: int | None = None,
     provider: str = "okx",
+    round_entries: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate BTC/ETH with the saved V2 rules; never place orders or alerts."""
+    """Evaluate BTC/ETH with the saved V2 rules; never place orders or alerts.
+
+    With ``round_entries=True`` candidate levels are first snapped to whole
+    USDT (longs down, shorts up).  Scoring, chain-stage checks, triggers and
+    the fixed V2 stop/target distances are then evaluated at those exact
+    integer limit-order prices.  The default keeps the historical raw levels.
+    """
     errors, counts, cut, _ = _validate(frames, as_of_ms)
     doc_min_disclosure = [
         f"用户最新指定{_window_text()}根已收盘K线；原始V2窗口为每周期120–200根。"
@@ -328,6 +358,12 @@ def evaluate_tianci_v2(
     st = {DISPLAY[tf]: _structure(bars[tf]) for tf in ORDER}
     big, hour, q, m = st["4H"], st["1H"], st["15M"], st["5M"]
     levels, atr, ref = _zones(bars)
+    if round_entries:
+        levels = integer_order_levels(levels)
+        result["entry_rounding"] = (
+            "整数挂单口径：做多支撑向下取整、做空压力向上取整；"
+            "V2固定止损/止盈点数不变"
+        )
     # Keep levels in JSON under simple direction names too.
     result["supports"] = [{"price": v, "tf": tf} for v, tf in levels[1]]
     result["resistances"] = [{"price": v, "tf": tf} for v, tf in levels[-1]]
