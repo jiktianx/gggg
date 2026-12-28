@@ -437,16 +437,17 @@ def best_order_message(a: SymbolAnalysis, meta: dict[str, Any], heading: str = "
     if p is None:
         return "本轮无有效候选单，输出观望。"
     tick = a.tick_size
+    step = a.order_step or tick
     v2 = meta.get("tianci_v2") or {}
     v2_prefix = ""
     if v2.get("global"):
         v2_prefix = f"【天赐V2独立复核】{v2['global'].get('conclusion', '')}\n\n"
-    invalidation = f"15分钟收盘{'站上' if p.side == 'short' else '跌破'} {fmt_price(p.invalidation_price, tick)} 则逻辑失效，取消该方案，不立即反手。"
+    invalidation = f"15分钟收盘{'站上' if p.side == 'short' else '跌破'} {fmt_price(p.invalidation_price, step)} 则逻辑失效，取消该方案，不立即反手。"
     return (
         v2_prefix + f"【{heading}｜仅研究，不构成交易建议】\n"
         + f"{a.symbol} · {p.kind} · {_side_cn(p.side)}\n"
         f"现价 {fmt_price(a.price, tick)}；模型分 {a.score_total}/100（{a.score_status}）\n"
-        f"单点入场 {fmt_price(p.entry, tick)}｜止损 {fmt_price(p.stop, tick)}（价格-{p.stop_pct:.2f}%）｜止盈 {fmt_price(p.tp1, tick)}（价格+{p.return1_pct:.2f}%）\n"
+        f"单点入场 {fmt_price(p.entry, step)}｜止损 {fmt_price(p.stop, step)}（价格-{p.stop_pct:.2f}%）｜止盈 {fmt_price(p.tp1, step)}（价格+{p.return1_pct:.2f}%）\n"
         f"EasiCoin该币单仓最大杠杆 {a.leverage:.0f}倍：止损对应保证金约-{p.stop_pct * a.leverage:.2f}%，止盈约+{p.return1_pct * a.leverage:.2f}%\n"
         f"保证金止损区间 {a.min_loss_pct:.0f}%–{a.max_loss_pct:.0f}%（价格止损{a.min_price_stop_pct:.2f}%–{a.max_price_stop_pct:.2f}%）；"
         f"盈亏比 1:{p.rr1:.2f}（要求≥1:1.50）；未计手续费、资金费率和滑点\n"

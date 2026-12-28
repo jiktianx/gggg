@@ -22,6 +22,10 @@ class FullMarketNotificationWorkflowTests(unittest.TestCase):
         self.assertIn("--alert-min-score 0", self.workflow)
         self.assertIn("--notify-symbols ETHUSDT,BTCUSDT", self.workflow)
 
+    def test_full_market_scan_checks_every_five_minutes(self):
+        self.assertIn('cron: "*/5 * * * *"', self.workflow)
+        self.assertNotIn('cron: "*/15 * * * *"', self.workflow)
+
     def test_full_market_scan_uses_the_original_cryptoradar_bot(self):
         self.assertIn("TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}", self.workflow)
         self.assertIn("TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TG_CHAT_ID }}", self.workflow)

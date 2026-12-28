@@ -33,7 +33,7 @@ AiCoin清算：AiCoin OKX BTC 永续 · 10/25/50/100 倍估算：...
 
 ## 2. 自动流程
 
-- `.github/workflows/scan.yml`：**全市场扫描 + 三条独立 Telegram 消息**（全市场最优 / ETH专单 / BTC专单）。
+- `.github/workflows/scan.yml`：**每5分钟检查一次，全市场扫描 + 三条独立 Telegram 消息**（全市场最优 / ETH专单 / BTC专单）；使用独立并发组串行运行，避免扫描重叠造成重复推送。
 - `.github/workflows/tianci-v3.yml`：BTC/ETH 的 V2 严格诊断，每5分钟检查一次；观察简报冷却5分钟。新开单告警仍保留150秒时效守卫，观察简报可在最新已收盘5M K线年龄不超过285秒时更新，避免 GitHub 调度延迟导致整轮静默。
 - `.github/workflows/tianci-review.yml`：独立的 V3-R 只读复核任务，不是全网扫描的合并推送。
 - `tianci_v3_market.py` 仅保留为手动预览四张简化卡的工具，**不再被自动工作流调用**。它的 `--notify telegram` 也不能从自动流程触发。
@@ -47,6 +47,7 @@ AiCoin清算：AiCoin OKX BTC 永续 · 10/25/50/100 倍估算：...
 - 未计手续费、资金费、滑点，强平/维持保证金未进纯毛利模型。只读研究，不构成投资建议。
 - V2严格诊断观望时，`★`只标该轮四单中的相对最高分，并明确写“未过门槛、无方向含义”；不再把候选称为“当前最高观察”，也不展示最高候选的触发段。只有通过全部硬门槛的正式提醒才使用“★当前最高观察”。
 - V3严格层入场价按整数挂单口径取整（做多支撑向下取整、做空压力向上取整），止损/止盈仍按V2固定点数；支撑/压力展示也使用同一整数价位。评分与阶段在取整后的入场价上重新计算，避免展示价与规则价不一致。
+- 全市场扫描的三条推送中，BTC/ETH 的入场、止损、止盈同样按整数挂单价取整（做多向下、做空向上）；风险距离按整数值数重算，保持原保证金止损区间与≥1:1.5盈亏比。其他币种保留各自交易所最小价格变动（tick）精度，不强制取整，避免低价币失真。
 
 ## 4. 测试
 
@@ -54,7 +55,7 @@ AiCoin清算：AiCoin OKX BTC 永续 · 10/25/50/100 倍估算：...
 python -m unittest discover -s tests -q
 ```
 
-新增工作流防回归测试：`.github/workflows/scan.yml` 必须保留 `--notify telegram`、`--alert-min-score 0`、`--notify-symbols ETHUSDT,BTCUSDT`，且不得再调用 `tianci_v3_market.py`、不得生成合并卡状态文件。`tianci-v3.yml` 的5分钟 cron、5分钟简报间隔、`--brief-max-age-seconds 285` 与整数挂单口径也都有测试覆盖。
+新增工作流防回归测试：`.github/workflows/scan.yml` 必须保留 `--notify telegram`、`--alert-min-score 0`、`--notify-symbols ETHUSDT,BTCUSDT`，且不得再调用 `tianci_v3_market.py`、不得生成合并卡状态文件；`scan.yml` 的5分钟 cron 与 BTC/ETH 整数挂单口径、`tianci-v3.yml` 的5分钟 cron、5分钟简报间隔与 `--brief-max-age-seconds 285` 均有测试覆盖。
 
 ## 5. 三个机器人分别负责什么
 

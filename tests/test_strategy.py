@@ -8,9 +8,11 @@ from crypto_radar.analysis import (
     analyze_timeframe,
     fmt_price,
     label_timeframes,
+    order_price_step,
     round_to_tick,
 )
 from crypto_radar.models import Candle
+from crypto_radar.report import best_order_message
 
 
 def mirrored_frames(frames):
@@ -144,6 +146,27 @@ class StrategyTests(unittest.TestCase):
             self.assertLessEqual(p.stop_pct, 1.0 + 1e-9)
             self.assertLessEqual(p.stop_pct * a.leverage, 200.0 + 1e-7)
             self.assertGreaterEqual(p.rr1, 1.5 - 1e-9)
+
+    def test_btc_eth_order_levels_are_whole_usdt_while_altcoins_keep_tick(self):
+        self.assertEqual(order_price_step("BTC", 0.1), 1.0)
+        self.assertEqual(order_price_step("ETH", 0.01), 1.0)
+        self.assertEqual(order_price_step("RIVER", 0.0001), 0.0001)
+        frames = synthetic_frames()
+        price = float(frames["5m"][-1].close)
+        for symbol, base, tick in (("BTCUSDT", "BTC", 0.1), ("ETHUSDT", "ETH", 0.01)):
+            a = analyze_symbol(symbol, base, frames, price, tick, 10_000_000, 0.0)
+            self.assertEqual(a.order_step, 1.0)
+            for p in a.plans:
+                self.assertEqual(p.entry, float(round(p.entry)))
+                self.assertEqual(p.stop, float(round(p.stop)))
+                self.assertEqual(p.tp1, float(round(p.tp1)))
+                self.assertEqual(p.invalidation_price, float(round(p.invalidation_price)))
+            msg = best_order_message(a, {"now_cst": "test"})
+            self.assertNotRegex(msg, r"单点入场 \d+\.\d+｜")
+            self.assertRegex(msg, r"单点入场 \d+｜止损 \d+（")
+            self.assertRegex(msg, r"止盈 \d+（")
+        alt = analyze_symbol("RIVERUSDT", "RIVER", frames, price, 0.0001, 10_000_000, 0.0)
+        self.assertEqual(alt.order_step, 0.0001)
 
     def test_low_volatility_stop_is_widened_to_120_percent_margin_floor(self):
         frames = synthetic_frames(vol=0.001)

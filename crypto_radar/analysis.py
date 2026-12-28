@@ -367,6 +367,13 @@ def _level_label(level: Level, fallback: str) -> str:
     return fallback
 
 
+def order_price_step(base: str, tick: float) -> float:
+    """Whole-USDT limit grid for BTC/ETH; keep the exchange tick for alts."""
+    if base.upper() in {"BTC", "ETH"} and 0 < tick < 1.0:
+        return 1.0
+    return tick
+
+
 def _build_plans(
     states: dict[str, TimeframeState],
     price: float,
@@ -381,8 +388,10 @@ def _build_plans(
     min_price_stop_pct: float = 0.6,
     max_price_stop_pct: float = 1.0,
     flow_context: dict[str, Any] | None = None,
+    order_step: float | None = None,
 ) -> list[Plan]:
     atr5 = states["5m"].atr
+    step = float(order_step) if order_step and order_step > 0 else tick
     if risk_mode == "percent":
         # The supplied ETH review used 12 quote points at ~2260, about 0.53%.
         base_stop_distance = max(price * 0.0053, tick * 3)
@@ -404,8 +413,14 @@ def _build_plans(
     plans: list[Plan] = []
     for order_no, kind, side, raw_level, fallback in specs:
         sign = 1 if side == "long" else -1
+        if step > tick:
+            # BTC/ETH use a whole-USDT limit grid: keep supports below and
+            # resistances above by rounding directionally to the order step.
+            rounded_level = round_to_tick(raw_level.price, step, "down" if side == "long" else "up")
+        else:
+            rounded_level = round_to_tick(raw_level.price, tick)
         level = Level(
-            price=round_to_tick(raw_level.price, tick),
+            price=rounded_level,
             side=raw_level.side,
             weight=raw_level.weight,
             touches=raw_level.touches,
@@ -415,15 +430,16 @@ def _build_plans(
         entry = level.price
         # Convert the EasiCoin margin-loss band (120%-200% by default) to a
         # price distance using THIS symbol's own EasiCoin maximum leverage.
-        # Then clamp the ATR stop into that band and work in whole ticks.
-        # Even tick counts give an exact 1.5 reward/risk (2n -> 3n ticks).
-        tick_d = Decimal(str(tick))
+        # Then clamp the ATR stop into that band and work in whole order
+        # steps (exchange ticks for altcoins, 1 USDT for BTC/ETH). Even step
+        # counts give an exact 1.5 reward/risk (2n -> 3n steps).
+        step_d = Decimal(str(step))
         entry_d = Decimal(str(entry))
-        raw_ticks = max(1, int((Decimal(str(base_stop_distance)) / tick_d).to_integral_value(rounding=ROUND_FLOOR)))
+        raw_ticks = max(1, int((Decimal(str(base_stop_distance)) / step_d).to_integral_value(rounding=ROUND_FLOOR)))
         low_amount = entry_d * Decimal(str(min_price_stop_pct)) / Decimal(100)
         high_amount = entry_d * Decimal(str(max_price_stop_pct)) / Decimal(100)
-        low_ticks = int((low_amount / tick_d).to_integral_value(rounding=ROUND_CEILING))
-        high_ticks = int((high_amount / tick_d).to_integral_value(rounding=ROUND_FLOOR))
+        low_ticks = int((low_amount / step_d).to_integral_value(rounding=ROUND_CEILING))
+        high_ticks = int((high_amount / step_d).to_integral_value(rounding=ROUND_FLOOR))
         high_ticks = max(1, high_ticks)
         if low_ticks > high_ticks:
             # This can only happen when the tick size itself is wider than the
@@ -443,42 +459,42 @@ def _build_plans(
             # reward UP so the reward/risk is never below 1.5.
             risk_ticks = desired_ticks
             reward_ticks = math.ceil(risk_ticks * 1.5)
-        stop_distance = float(Decimal(risk_ticks) * tick_d)
-        tp1_distance = float(Decimal(reward_ticks) * tick_d)
+        stop_distance = float(Decimal(risk_ticks) * step_d)
+        tp1_distance = float(Decimal(reward_ticks) * step_d)
         if side == "long":
-            stop = round_to_tick(entry - stop_distance, tick)
-            tp1 = round_to_tick(entry + tp1_distance, tick)
+            stop = round_to_tick(entry - stop_distance, step)
+            tp1 = round_to_tick(entry + tp1_distance, step)
         else:
-            stop = round_to_tick(entry + stop_distance, tick)
-            tp1 = round_to_tick(entry - tp1_distance, tick)
+            stop = round_to_tick(entry + stop_distance, step)
+            tp1 = round_to_tick(entry - tp1_distance, step)
         actual_risk = abs(entry - stop) or stop_distance
         actual_tp1 = abs(tp1 - entry)
         rr1 = actual_tp1 / actual_risk
         ret1 = actual_tp1 / entry * 100.0
         source_text = _level_label(level, fallback + "（ATR投影）")
-        invalidation_price = round_to_tick(entry - sign * stop_distance * 0.5, tick)
+        invalidation_price = round_to_tick(entry - sign * stop_distance * 0.5, step)
         if kind == "回踩确认多":
             trigger = (
-                f"先下探 {fmt_price(level.price, tick)} 下方清扫流动性，随后 15 分钟重新收复 "
-                f"{fmt_price(level.price, tick)}，并出现止跌反转结构（长下影/看涨吞没＋放量），回踩不破才考虑。"
+                f"先下探 {fmt_price(level.price, step)} 下方清扫流动性，随后 15 分钟重新收复 "
+                f"{fmt_price(level.price, step)}，并出现止跌反转结构（长下影/看涨吞没＋放量），回踩不破才考虑。"
             )
             thesis = f"{source_text}形成的近端支撑，回踩确认后看技术性反弹。"
         elif kind == "深度回调多":
             trigger = (
-                f"深度回调至 {fmt_price(level.price, tick)} 附近，15 分钟出现明显承接"
+                f"深度回调至 {fmt_price(level.price, step)} 附近，15 分钟出现明显承接"
                 f"（放量长下影/阳线吞没），且 MACD 底背离或金叉，二次回踩不破才考虑。"
             )
             thesis = f"{source_text}形成的深度支撑，叠加低点流动性清扫后的修复预期。"
         elif kind == "反弹受阻空":
             trigger = (
-                f"反弹至 {fmt_price(level.price, tick)} 附近出现假突破或长上影，5 分钟结构转空，"
-                f"反抽受阻且无法重新站稳 {fmt_price(level.price, tick)} 才考虑。"
+                f"反弹至 {fmt_price(level.price, step)} 附近出现假突破或长上影，5 分钟结构转空，"
+                f"反抽受阻且无法重新站稳 {fmt_price(level.price, step)} 才考虑。"
             )
             thesis = f"{source_text}形成的近端压力，叠加反弹动能衰减预期。"
         else:
             trigger = (
-                f"先向上清扫 {fmt_price(level.price, tick)} 附近前高流动性，随后快速跌回 "
-                f"{fmt_price(level.price, tick)}，形成 2B 假突破，15 分钟二次反抽受阻才考虑。"
+                f"先向上清扫 {fmt_price(level.price, step)} 附近前高流动性，随后快速跌回 "
+                f"{fmt_price(level.price, step)}，形成 2B 假突破，15 分钟二次反抽受阻才考虑。"
             )
             thesis = f"{source_text}形成的高位压力，叠加前高流动性清扫后的诱多反转预期。"
         direction_score = sign * htf.bias
@@ -1041,11 +1057,22 @@ def _role_table(states: dict[str, TimeframeState], best: Plan, price: float, tic
     ]
 
 
-def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2: Level, s1: Level, s2: Level, tick: float, price: float) -> str:
+def _scenario_text(
+    states: dict[str, TimeframeState],
+    best: Plan,
+    r1: Level,
+    r2: Level,
+    s1: Level,
+    s2: Level,
+    tick: float,
+    price: float,
+    order_step: float | None = None,
+) -> str:
     sign = 1 if best.side == "long" else -1
-    entry = fmt_price(best.entry, tick)
-    inv = fmt_price(best.invalidation_price, tick)
-    tp1 = fmt_price(best.tp1, tick)
+    step = float(order_step) if order_step and order_step > 0 else tick
+    entry = fmt_price(best.entry, step)
+    inv = fmt_price(best.invalidation_price, step)
+    tp1 = fmt_price(best.tp1, step)
     if best.side == "short":
         main = (
             f"主情景（{best.kind}）：价格反抽 {entry} 附近，出现扫流动性/假突破后回落，"
@@ -1074,7 +1101,7 @@ def _scenario_text(states: dict[str, TimeframeState], best: Plan, r1: Level, r2:
 
 
 def _apply_hard_gates(plans: list[Plan], states: dict[str, TimeframeState], all_levels: list[Level],
-                      price: float, tick: float, atr5: float) -> None:
+                      price: float, tick: float, atr5: float, order_step: float | None = None) -> None:
     """Hard gates added after the custom score: being high-scoring is not enough.
 
     * 4H needs a strong aligned trend (bias>=0.38) AND aligned EMA stack.
@@ -1084,8 +1111,9 @@ def _apply_hard_gates(plans: list[Plan], states: dict[str, TimeframeState], all_
       the stop must contain the sweep extreme plus safety buffer.
     """
     frames = {tf: states[tf].bars for tf in TFS}
-    buffer = max(2 * tick, 0.1 * atr5)
-    ignore = max(2 * tick, 0.05 * atr5)
+    step = float(order_step) if order_step and order_step > 0 else tick
+    buffer = max(2 * step, 0.1 * atr5)
+    ignore = max(2 * step, 0.05 * atr5)
     for plan in plans:
         sign = 1 if plan.side == "long" else -1
         reasons = list(plan.gate_reasons)
@@ -1112,7 +1140,7 @@ def _apply_hard_gates(plans: list[Plan], states: dict[str, TimeframeState], all_
                 f"TP1前存在反向结构位{first.price:g}（权重{first.weight:.1f}），"
                 f"扣除缓冲后结构空间约{room:.8g}，不足所需{required:.8g}；止盈不能穿过该阻力"
             )
-        seq = radar_sequence_stage(frames, plan.side, plan.entry, tick, plan.stop_distance, atr5)
+        seq = radar_sequence_stage(frames, plan.side, plan.entry, step, plan.stop_distance, atr5)
         plan.sequence_stage = int(seq["stage"])
         plan.sequence_msg = str(seq["message"])
         plan.sequence_events = dict(seq["events"])
@@ -1167,6 +1195,7 @@ def analyze_symbol(
         raise ValueError("account_equity_usdt and margin_per_trade_usdt must be positive")
     min_price_stop_pct = min_loss_pct / leverage
     max_price_stop_pct = max_loss_pct / leverage
+    step = order_price_step(base, tick)
     states = {tf: analyze_timeframe(tf, frames[tf]) for tf in TFS}
     label_timeframes(states)
     price_action = analyze_price_action(states)
@@ -1178,6 +1207,7 @@ def analyze_symbol(
         states, price, tick, r1, r2, s1, s2, fibs, funding_rate,
         risk_mode=risk_mode, min_price_stop_pct=min_price_stop_pct,
         max_price_stop_pct=max_price_stop_pct,
+        order_step=step,
         flow_context={
             "funding_rate": funding_rate,
             "funding_available": funding_available,
@@ -1187,7 +1217,7 @@ def analyze_symbol(
             "provider": provider,
         },
     )
-    _apply_hard_gates(plans, states, all_levels, price, tick, atr5)
+    _apply_hard_gates(plans, states, all_levels, price, tick, atr5, order_step=step)
     best = max(plans, key=lambda p: (p.score, p.entry if p.side == "short" else -p.entry))
 
     # Make sure a short is above the live price and a long below it. If a
@@ -1229,7 +1259,7 @@ def analyze_symbol(
     primary = _primary_direction(states, best)
     gate_label = "4H方向硬否决" if best.countertrend else "硬门槛未通过"
     operation = (
-        f"观望，等待 {best.kind} {fmt_price(best.entry, tick)} 确认"
+        f"观望，等待 {best.kind} {fmt_price(best.entry, step)} 确认"
         if best.gate_passed else f"观望，{gate_label}候选不入场、不推送"
     )
     eight = _eight_steps(states, best, r1, r2, s1, s2, above, tick)
@@ -1250,7 +1280,7 @@ def analyze_symbol(
             f"{first}；4小时结构尚未给出无条件反转信号。15分钟位于"
             f"{fmt_price(states['15m'].range_low, tick)}—{fmt_price(states['15m'].range_high, tick)} 区间，"
             f"当前区间位置约 {states['15m'].range_pos * 100:.0f}%。按顺大势、逆小势原则，"
-            f"优先等待 {best.entry:.{price_decimals(tick)}f} 的 {best.kind} 单点确认，而不是在中间价追单。"
+            f"优先等待 {best.entry:.{price_decimals(step)}f} 的 {best.kind} 单点确认，而不是在中间价追单。"
         )
     else:
         narrative = (
@@ -1258,7 +1288,7 @@ def analyze_symbol(
             "本轮雷达不选单、不推送入场位；四大候选只作复盘对照。"
         )
     scenario = (
-        _scenario_text(states, best, r1, r2, s1, s2, tick, price)
+        _scenario_text(states, best, r1, r2, s1, s2, tick, price, order_step=step)
         if best.gate_passed else "本轮最高雷达候选被硬否决，仅作复盘证据，不生成交易情景或推送。"
     )
     analysis = SymbolAnalysis(
@@ -1279,7 +1309,7 @@ def analyze_symbol(
         watch=best,
         fib=fibs,
         invalidation_text=(
-            f"15分钟收盘{'站上' if best.side == 'short' else '跌破'} {fmt_price(best.invalidation_price, tick)} 则逻辑失效，取消该方案，不立即反手。"
+            f"15分钟收盘{'站上' if best.side == 'short' else '跌破'} {fmt_price(best.invalidation_price, step)} 则逻辑失效，取消该方案，不立即反手。"
             if best.gate_passed else "该候选已被硬否决：本轮不提供入场价、止损止盈计划或推送。"
         ),
         narrative=narrative,
@@ -1311,5 +1341,6 @@ def analyze_symbol(
         derivatives_note=derivatives_note,
         funding_available=funding_available is not False,
         price_action=price_action,
+        order_step=step,
     )
     return analysis

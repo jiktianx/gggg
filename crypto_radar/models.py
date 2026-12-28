@@ -203,6 +203,7 @@ class SymbolAnalysis:
     funding_available: bool = True
     aicoin: dict[str, Any] | None = None
     price_action: dict[str, Any] | None = None
+    order_step: float = 0.0
 
     @property
     def max_price_stop_pct(self) -> float:
@@ -250,7 +251,8 @@ class SymbolAnalysis:
             "score_parts": self.score_parts,
             "primary_direction": self.primary_direction,
                 "operation": self.operation,
-                "best_order": best.as_dict() if best else None,
+            "best_order": best.as_dict() if best else None,
+            "order_step": self.order_step or self.tick_size,
             "leverage": self.leverage,
             "leverage_source": self.leverage_source,
             "min_loss_pct": self.min_loss_pct,

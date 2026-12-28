@@ -8,11 +8,15 @@ on:
         type: boolean
         default: false
   schedule:
-    # Every 15 minutes. GitHub may delay scheduled jobs at times of load.
-    - cron: "*/15 * * * *"
+    # Every 5 minutes. GitHub may delay scheduled jobs at times of load.
+    - cron: "*/5 * * * *"
 
 permissions:
   contents: read
+
+concurrency:
+  group: crypto-radar-scan
+  cancel-in-progress: false
 
 jobs:
   scan:
